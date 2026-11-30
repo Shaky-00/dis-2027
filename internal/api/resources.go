@@ -247,6 +247,8 @@ func resourceProblem(w http.ResponseWriter, operation, requestID string, err err
 		status, code, detail = 403, "delivery_denied", "The service cannot safely deliver the requested content."
 	case errors.Is(err, domain.ErrHTTPSourceUnavailable):
 		status, code, detail = 503, "status_unavailable", "The configured HTTP source is unavailable."
+	case errors.Is(err, domain.ErrPolicyUnavailable):
+		status, code, detail = 503, "status_unavailable", "The current authorization rule could not be confirmed."
 	case errors.Is(err, domain.ErrNotFound):
 		status, code, detail = 404, "not_available", "No record is available for this request."
 	case errors.Is(err, domain.ErrRevisionConflict):

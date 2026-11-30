@@ -23,7 +23,9 @@ paths:
         lists both O04 routes when the backend offers both and an explicit source scheme is trusted.
         The file backend advertises O02 with a configured source issuer and O07, O08,
         O09 and O12 with the single-controller direct authorization profile. O13 also
-        requires a configured local content directory or HTTP resource mapping.
+        requires a configured local content directory or HTTP resource mapping. The file
+        backend advertises O05 and Search_Ranges for the configured data zone. It advertises
+        O06 when the OPA rule catalog is configured.
         Auth_Methods lists credentials of matching operations.
       security: []
       parameters:
@@ -107,6 +109,35 @@ paths:
         '401': {$ref: '#/components/responses/ResourceAuthentication'}
         '404': {$ref: '#/components/responses/ResourceProblem'}
         '503': {$ref: '#/components/responses/ResourceProblem'}
+  /policy-changes:
+    post:
+      operationId: O06
+      summary: Assign an approved, versioned rule to an object
+      description: >-
+        The authenticated controller must provide the registered management basis.
+        The file backend applies an allowlisted Rule_Ref immediately. Inline rules and
+        future effective times are unsupported. Existing grants retain their state and scope.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PolicyChangeInput'}
+      responses:
+        '201':
+          description: The new policy assignment is applied.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PolicyChangeResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
   /authorization-requests:
     post:
       operationId: O07
@@ -137,7 +168,7 @@ paths:
     post:
       operationId: O08
       summary: Approve or reject an application, or issue a direct grant
-      description: The authenticated controller must match the object's registered control basis and the deployment policy.
+      description: The authenticated controller must match the object's registered control basis. If a rule is assigned, approvals and direct grants require a valid allow decision for the current rule assignment. A denial returns 403. An unavailable or replaced rule returns 503.
       security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
       requestBody:
         required: true
@@ -408,6 +439,31 @@ paths:
         '403': {$ref: '#/components/responses/ResourceProblem'}
         '404': {$ref: '#/components/responses/ResourceProblem'}
         '503': {$ref: '#/components/responses/ResourceProblem'}
+  /resource-search:
+    post:
+      operationId: O05
+      summary: Discover resources in a declared search range
+      description: >-
+        Conditions are combined. Matching, results and cursors use only published fields
+        disclosed to the caller. The file profile supports text and the Label and Object_Type
+        attributes. Related_Object is unsupported until confirmed relationships can be published.
+      security: [{}, {DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResourceSearchInput'}
+      responses:
+        '200':
+          description: Visible candidates in DOI order, or an empty array.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceSearchResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
   /healthz:
     get:
       responses:
@@ -519,6 +575,64 @@ components:
     DISTimestamp: {type: apiKey, in: header, name: DIS-Timestamp, description: Signed Unix time in seconds.}
     DISSignature: {type: apiKey, in: header, name: DIS-Signature, description: Request signature encoded as standard Base64.}
   schemas:
+    ResourceSearchInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Search_Range]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Search_Range: {type: string, description: One of the published Search_Ranges.}
+        Data_Description: {type: string, minLength: 1, maxLength: 1024}
+        Filters:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            Label: {type: string, minLength: 1}
+            Object_Type: {type: string, minLength: 1}
+        Cursor: {type: string, description: Cursor from the previous page with the same actor and conditions.}
+      anyOf:
+        - required: [Data_Description]
+        - required: [Filters]
+    ResourceSearchResponse:
+      type: object
+      required: [Request_ID, Candidates]
+      properties:
+        Request_ID: {type: string}
+        Candidates:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [Data_DOI, Match_Basis, Descriptor]
+            properties:
+              Data_DOI: {type: string}
+              Match_Basis: {type: string}
+              Descriptor:
+                type: object
+                additionalProperties: false
+                properties:
+                  Label: {type: string}
+                  Object_Type: {type: string}
+        Next_Cursor: {type: string}
+    PolicyChangeInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Data_DOI, Management_Basis_Ref, Effective_At, Rule_Ref]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Data_DOI: {type: string}
+        Management_Basis_Ref: {type: string, format: uri}
+        Effective_At: {type: string, format: date-time, description: At or before current service time.}
+        Rule_Ref: {type: string, format: uri, description: HTTPS reference with a version in its final path segment.}
+    PolicyChangeResponse:
+      type: object
+      required: [Request_ID, Policy_Ref, Effective_At, Policy_State]
+      properties:
+        Request_ID: {type: string}
+        Policy_Ref: {type: string, format: uri}
+        Effective_At: {type: string, format: date-time}
+        Policy_State: {type: string, enum: [applied]}
     SubjectAssociationInput:
       type: object
       additionalProperties: false
@@ -859,13 +973,16 @@ components:
       properties:
         status: {type: integer, enum: [400, 401, 403, 404, 409, 503]}
         Error_Code: {type: string, enum: [invalid_request, unsupported_constraint, authentication_required, scope_denied, not_available, request_conflict, revision_conflict, status_unavailable, grant_revoked, delivery_denied]}
-        Operation_ID: {type: string, enum: [O02, O03, O04, O07, O08, O09, O12, O13]}
+        Operation_ID: {type: string, enum: [O02, O03, O04, O05, O06, O07, O08, O09, O12, O13]}
         Request_ID: {type: string}
         detail: {type: string}
     Capabilities:
       type: object
       required: [Request_ID, Service_DOI, Roles, Operations, Auth_Methods, Endpoints]
       properties:
+        Search_Ranges:
+          type: array
+          items: {type: string}
         Request_ID: {type: string}
         Service_DOI: {type: string, example: dis.lab.example}
         Roles:

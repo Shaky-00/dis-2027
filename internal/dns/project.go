@@ -122,6 +122,7 @@ func Digest(s domain.State) (string, error) {
 func publicState(s domain.State) domain.State {
 	s.SubjectAssociations, s.Applications, s.Grants = nil, nil, nil
 	s.GrantChanges, s.DataReleases = nil, nil
+	s.Policies = nil
 	for _, d := range s.Data {
 		if d.Resource == nil {
 			continue

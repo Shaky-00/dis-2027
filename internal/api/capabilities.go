@@ -26,6 +26,8 @@ type CapabilitiesConfig struct {
 	sourceResolutionEnabled func() bool
 	directCapabilities      func() (base string, associations, authorization bool)
 	dataAccessEnabled       func() bool
+	searchRange             func() string
+	policyChangesEnabled    func() bool
 }
 
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
@@ -55,12 +57,13 @@ type capabilityEndpoint struct {
 }
 
 type capabilitiesResponse struct {
-	RequestID   string                          `json:"Request_ID"`
-	ServiceDOI  string                          `json:"Service_DOI"`
-	Roles       []string                        `json:"Roles"`
-	Operations  []string                        `json:"Operations"`
-	AuthMethods []string                        `json:"Auth_Methods"`
-	Endpoints   map[string][]capabilityEndpoint `json:"Endpoints"`
+	RequestID    string                          `json:"Request_ID"`
+	ServiceDOI   string                          `json:"Service_DOI"`
+	Roles        []string                        `json:"Roles"`
+	Operations   []string                        `json:"Operations"`
+	AuthMethods  []string                        `json:"Auth_Methods"`
+	Endpoints    map[string][]capabilityEndpoint `json:"Endpoints"`
+	SearchRanges []string                        `json:"Search_Ranges,omitempty"`
 }
 
 func (c CapabilitiesConfig) serve(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +124,20 @@ func (c CapabilitiesConfig) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if matches("directory", "O05") && c.searchRange != nil {
+		base, err := url.Parse(c.endpoint(r))
+		if scope := c.searchRange(); scope != "" && err == nil {
+			if !slices.Contains(response.Roles, "directory") {
+				response.Roles = append(response.Roles, "directory")
+			}
+			response.Operations = append(response.Operations, "O05")
+			response.SearchRanges = []string{scope}
+			response.Endpoints["O05"] = []capabilityEndpoint{{Method: http.MethodPost, URI: base.ResolveReference(&url.URL{Path: "resource-search"}).String()}}
+			if len(response.AuthMethods) == 0 {
+				response.AuthMethods = append(response.AuthMethods, "DIS-Signature")
+			}
+		}
+	}
 	if c.directCapabilities != nil {
 		base, associations, authorization := c.directCapabilities()
 		addSigned := func(role, operation string, endpoints ...capabilityEndpoint) {
@@ -150,6 +167,9 @@ func (c CapabilitiesConfig) serve(w http.ResponseWriter, r *http.Request) {
 				capabilityEndpoint{http.MethodGet, domain.GrantsPath + "/{id}"},
 				capabilityEndpoint{http.MethodGet, domain.GrantChangesPath + "/{id}"})
 			addSigned("authorization", "O12", capabilityEndpoint{http.MethodPost, domain.GrantChangesPath})
+			if c.policyChangesEnabled != nil && c.policyChangesEnabled() {
+				addSigned("authorization", "O06", capabilityEndpoint{http.MethodPost, "/policy-changes"})
+			}
 		}
 		if c.dataAccessEnabled != nil && c.dataAccessEnabled() {
 			addSigned("resource", "O13", capabilityEndpoint{http.MethodPost, "/data-access"})

@@ -6,6 +6,7 @@ import (
 	"github.com/han-ry19/DIS-reconstruct/internal/backend"
 	"github.com/han-ry19/DIS-reconstruct/internal/domain"
 	"github.com/han-ry19/DIS-reconstruct/internal/fabric"
+	"github.com/han-ry19/DIS-reconstruct/internal/opa"
 	"github.com/han-ry19/DIS-reconstruct/internal/resource"
 	"github.com/han-ry19/DIS-reconstruct/internal/store"
 	"log"
@@ -25,11 +26,12 @@ func main() {
 	directPolicy := flag.String("direct-policy", "", "File backend subject issuers, signing basis and reference origin JSON")
 	resourceDir := flag.String("resource-dir", "", "File backend O13 content directory containing <Data_DOI>.json files")
 	httpResources := flag.String("http-resources", "", "File backend O13 HTTP origin and DOI mapping JSON")
+	opaPolicy := flag.String("opa-policy", "", "File backend O06 and O08 OPA rule catalog JSON")
 	flag.Parse()
 	var service backend.Backend
 	if *fabricConfig != "" {
-		if *resourcePolicy != "" || *directPolicy != "" || *resourceDir != "" || *httpResources != "" {
-			log.Fatal("-resource-policy, -direct-policy, -resource-dir and -http-resources configure the file backend")
+		if *resourcePolicy != "" || *directPolicy != "" || *resourceDir != "" || *httpResources != "" || *opaPolicy != "" {
+			log.Fatal("-resource-policy, -direct-policy, -resource-dir, -http-resources and -opa-policy configure the file backend")
 		}
 		b, e := fabric.Open(*fabricConfig)
 		if e != nil {
@@ -66,6 +68,20 @@ func main() {
 		}
 		defer st.Close()
 		development := backend.Development{Store: st, ResourcePolicy: policy, DirectPolicy: direct}
+		if *opaPolicy != "" {
+			if policy == nil || direct == nil {
+				log.Fatal("-opa-policy requires -resource-policy and -direct-policy")
+			}
+			raw, err := os.ReadFile(*opaPolicy)
+			if err != nil {
+				log.Fatal(err)
+			}
+			engine, err := opa.New(raw)
+			if err != nil {
+				log.Fatal(err)
+			}
+			development.RuleEngine = engine
+		}
 		if (*resourceDir != "" || *httpResources != "") && (policy == nil || direct == nil) {
 			log.Fatal("O13 content requires -resource-policy and -direct-policy")
 		}

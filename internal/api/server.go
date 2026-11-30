@@ -11,6 +11,7 @@ type Server struct {
 	Store  backend.Backend
 	direct directBackend
 	access dataAccessBackend
+	search searchBackend
 }
 
 func New(store domain.Store) http.Handler {
@@ -38,6 +39,13 @@ func newBackend(store backend.Backend, capabilities CapabilitiesConfig) http.Han
 	if access, ok := store.(dataAccessBackend); ok {
 		s.access = access
 		capabilities.dataAccessEnabled = access.DataAccessEnabled
+	}
+	if search, ok := store.(searchBackend); ok {
+		s.search = search
+		capabilities.searchRange = search.SearchRange
+	}
+	if rules, ok := store.(interface{ PolicyChangesEnabled() bool }); ok {
+		capabilities.policyChangesEnabled = rules.PolicyChangesEnabled
 	}
 	return s.routes(capabilities)
 }

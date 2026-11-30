@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"time"
 
 	"github.com/han-ry19/DIS-reconstruct/internal/domain"
@@ -17,12 +18,21 @@ type Development struct {
 	ResourcePolicy  *domain.ResourcePolicy
 	DirectPolicy    *domain.DirectPolicy
 	ResourceContent resource.ObjectReader
+	RuleEngine      GrantRuleEngine
 }
 
 func (d Development) Submit(r domain.Request) (domain.Result, error) {
+	return d.SubmitContext(context.Background(), r)
+}
+
+func (d Development) SubmitContext(ctx context.Context, r domain.Request) (domain.Result, error) {
+	rules, err := d.ruleChecks(ctx, r)
+	if err != nil {
+		return domain.Result{}, err
+	}
 	return d.Store.Update(func(s *domain.State) (domain.Result, error) {
 		if domain.IsDirectMutation(r.Operation) {
-			return domain.ApplyDirect(s, r, time.Now(), d.DirectPolicy, d.ResourcePolicy)
+			return domain.ApplyDirect(s, r, time.Now(), d.DirectPolicy, d.ResourcePolicy, rules)
 		}
 		return domain.ApplyWithResourcePolicy(s, r, time.Now().Unix(), d.ResourcePolicy)
 	})

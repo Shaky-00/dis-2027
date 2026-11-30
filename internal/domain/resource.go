@@ -378,7 +378,12 @@ func resourceView(d DataIdentifier, actor string) (ResourceResolution, error) {
 		return ResourceResolution{DataDOI: d.ID, Descriptor: d.Resource.Descriptor, SourceSystem: d.Resource.SourceSystem,
 			Revision: v.Revision, RegistrationState: v.RegistrationState, PublicationState: v.PublicationState, PublishedRevision: v.PublishedRevision}, nil
 	}
-	if p := d.Resource.Publication; p != nil && p.Visibility.permits(actor) {
+	return publishedResourceView(d, actor)
+}
+
+func publishedResourceView(d DataIdentifier, actor string) (ResourceResolution, error) {
+	if d.Resource != nil && d.Resource.Publication != nil && d.Resource.Publication.Visibility.permits(actor) {
+		p := d.Resource.Publication
 		return ResourceResolution{DataDOI: d.ID, Descriptor: p.Descriptor}, nil
 	}
 	return ResourceResolution{}, ErrNotFound

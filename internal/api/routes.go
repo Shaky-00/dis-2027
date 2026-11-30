@@ -27,9 +27,11 @@ func (s *Server) registerResourceDirectoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /resource-changes", s.resourceChange)
 	mux.HandleFunc("GET /objects/{id}", s.resolveObject)
 	mux.HandleFunc("POST /object-resolution", s.resolveObjectSource)
+	mux.HandleFunc("POST /resource-search", s.searchResources)
 }
 
 func (s *Server) registerAuthorizationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /policy-changes", s.changePolicy)
 	mux.HandleFunc("POST /authorization-requests", s.requestAuthorization)
 	mux.HandleFunc("GET /authorization-requests/{id}", s.getAuthorizationRequest)
 	mux.HandleFunc("POST /authorization-decisions", s.decideAuthorization)

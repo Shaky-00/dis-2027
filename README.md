@@ -131,6 +131,56 @@ Stop the Python source with Ctrl+C, then run
 `python3 scripts/direct-auth.py check-source-down --directory runtime/direct/http-dev` to verify
 the upstream failure with a separate active grant.
 
+### Discovery and versioned authorization rules
+
+`POST /resource-search` (O05) searches the file backend's configured `data_zone`, listed in
+O01 `Search_Ranges`. Text matching is a case-insensitive substring of published `Label`
+or `Object_Type`. Filters match either field exactly. Conditions are combined with AND.
+Each page contains up to 20 visible matches in DOI order. Continue with the same identity
+and conditions. Cursors expire when the API restarts. Queries never use the owner's draft view.
+Related-object queries return `unsupported_constraint` until confirmed relationships can be disclosed.
+
+For O06, the controller supplies the same trusted basis used for O03 and O08. The configured
+file backend accepts deployed, immutable rule versions by HTTPS `Rule_Ref` and applies them
+immediately. Inline rules, scheduled activation, delegated policy management and O11 are outside
+this profile. A later assignment affects future O08 approvals and direct grants. The current
+assignment and an idempotent change receipt are persisted. The API checks that the assignment
+and verified decision input still match when committing a new grant.
+
+Run OPA 1.x on a loopback port with the example modules. The policy server authorizer allows
+the demo decision and health endpoints. Keep each versioned decision document immutable.
+
+~~~bash
+opa run --server --addr=127.0.0.1:8181 --authorization=basic \
+  deploy/opa/label_v1.rego deploy/opa/server_authz.rego
+~~~
+
+Create `runtime/direct/opa-policy.json` with this versioned deployment catalog:
+
+~~~json
+{
+  "base_url": "http://127.0.0.1:8181",
+  "rules": {
+    "https://policy.dev.example/dis/labels/v1": {
+      "version": "v1",
+      "decision_path": "/v1/data/dis/label_v1"
+    }
+  }
+}
+~~~
+
+Start the file-backed quickstart with `-opa-policy runtime/direct/opa-policy.json` added to
+`dis-api`. For a fresh demo directory, run:
+
+~~~bash
+python3 scripts/direct-auth.py run --policy-ref https://policy.dev.example/dis/labels/v1
+~~~
+
+Stop the demo OPA process and run `python3 scripts/direct-auth.py check-opa-down` to check that
+the API refuses to issue a new grant while the existing label grant still works. The adapter
+posts to the configured OPA Data API and checks both the boolean decision and its version.
+[OPA Data API reference](https://www.openpolicyagent.org/docs/rest-api)
+
 ## Install and build
 
 Use a Linux amd64 machine with Git, Go 1.23.4 or later, Python 3.9 or later with venv support, a C compiler, make, and curl. Multi-machine deployment also requires rsync and noninteractive SSH access from the controller to workers.

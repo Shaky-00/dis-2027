@@ -72,7 +72,7 @@ func findGrant(s State, ref string) (string, StoredGrant, bool) {
 
 func (g StoredGrant) visibleTo(actor string) bool { return g.DU == actor || g.DeciderDOI == actor }
 
-func decideAuthorization(s *State, r Request, id string, now time.Time, policy *DirectPolicy, resources *ResourcePolicy) (DirectResult, error) {
+func decideAuthorization(s *State, r Request, id string, now time.Time, policy *DirectPolicy, resources *ResourcePolicy, authorize func(GrantPolicyEvaluation) error) (DirectResult, error) {
 	in := r.Parameters.Decision
 	if in == nil || !validHTTPSReference(in.BasisRef) || len(in.Reason) > 1024 ||
 		(in.Decision != "approve" && in.Decision != "reject") ||
@@ -123,11 +123,25 @@ func decideAuthorization(s *State, r Request, id string, now time.Time, policy *
 	if err != nil {
 		return DirectResult{}, err
 	}
-	if _, exists := s.Identities[spec.DU]; !exists {
+	subject, exists := s.Identities[spec.DU]
+	if !exists {
 		return DirectResult{}, ErrNotFound
 	}
 	if applicationID != "" && !withinApplication(spec, expiry, app.Input) {
 		return DirectResult{}, ErrScopeDenied
+	}
+	if active, exists := s.Policies[dataID]; exists {
+		if authorize == nil {
+			return DirectResult{}, ErrPolicyUnavailable
+		}
+		decider := s.Identities[r.Actor]
+		check := GrantPolicyEvaluation{Policy: active, Input: GrantPolicyInput{
+			Decider: RuleSubject{DOI: decider.ID, Kind: decider.Kind}, Subject: RuleSubject{DOI: subject.ID, Kind: subject.Kind},
+			Grant: spec, ApplicationRef: in.ApplicationRef,
+		}}
+		if err := authorize(check); err != nil {
+			return DirectResult{}, err
+		}
 	}
 	ref := policy.ref(GrantsPath, id)
 	record := GrantRecord{GrantSpec: spec, DeciderDOI: r.Actor, IssuerDOI: policy.ServiceDOI,

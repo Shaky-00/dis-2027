@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -48,7 +49,14 @@ func (s *Server) submitDirect(w http.ResponseWriter, r *http.Request, operation,
 		resourceProblem(w, operation, requestID, domain.ErrDirectUnavailable)
 		return
 	}
-	result, err := s.Store.Submit(req)
+	var result domain.Result
+	if contextual, ok := s.Store.(interface {
+		SubmitContext(context.Context, domain.Request) (domain.Result, error)
+	}); ok {
+		result, err = contextual.SubmitContext(r.Context(), req)
+	} else {
+		result, err = s.Store.Submit(req)
+	}
 	if err != nil {
 		resourceProblem(w, operation, requestID, err)
 		return
@@ -69,6 +77,9 @@ func (s *Server) submitDirect(w http.ResponseWriter, r *http.Request, operation,
 	case out.ChangeRef != "":
 		status = http.StatusCreated
 		w.Header().Set("Location", out.ChangeRef)
+	case out.PolicyRef != "":
+		status = http.StatusCreated
+		w.Header().Set("Location", out.PolicyRef)
 	case out.GrantRef != "":
 		status = http.StatusCreated
 		w.Header().Set("Location", out.GrantRef)
@@ -77,6 +88,14 @@ func (s *Server) submitDirect(w http.ResponseWriter, r *http.Request, operation,
 }
 
 func readDirectRequest(w http.ResponseWriter, r *http.Request, signedOperation string, parameters domain.Parameters, input any, allowed ...string) (domain.Request, string, error) {
+	req, requestID, err := readDIPRequest(w, r, signedOperation, parameters, input, allowed...)
+	if err == nil && req.Actor == "" {
+		err = domain.ErrAuthentication
+	}
+	return req, requestID, err
+}
+
+func readDIPRequest(w http.ResponseWriter, r *http.Request, signedOperation string, parameters domain.Parameters, input any, allowed ...string) (domain.Request, string, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	defer r.Body.Close()
 	fields, requestID, err := readDIPFields(r.Body, append(allowed, "Request_ID", "On_Behalf_Of_DOI", "Representation_Ref")...)
@@ -94,7 +113,7 @@ func readDirectRequest(w http.ResponseWriter, r *http.Request, signedOperation s
 		return domain.Request{}, requestID, domain.ErrInvalid
 	}
 	req, err := resourceCredentials(r)
-	if err != nil || req.Actor == "" {
+	if err != nil {
 		return domain.Request{}, requestID, domain.ErrAuthentication
 	}
 	req.RequestID, req.Operation, req.Parameters = requestID, signedOperation, parameters
@@ -108,6 +127,8 @@ var directNestedFields = map[string][]string{
 	"Scope":           {"Actions", "Fields", "Executors", "Recipients"},
 	"Delegable_Scope": {"Actions", "Fields", "Executors", "Recipients"},
 	"Use_Context":     {"Use_Purpose", "Task_ID"},
+	"Related_Object":  {"Data_DOI", "Relation_Type"},
+	"Rule":            {"Rule_Format", "Rule_Value"},
 }
 
 // Keep omitted constraints distinct from explicitly empty ones on signed requests.

@@ -56,9 +56,11 @@ type Parameters struct {
 	Status             AuthorizationStatus      `json:"status,omitempty"`
 	Resource           *ResourceChange          `json:"resource,omitempty"`
 	Source             *SourceKey               `json:"source,omitempty"`
+	Search             *ResourceSearchInput     `json:"search,omitempty"`
 	SubjectAssociation *SubjectAssociationInput `json:"subject_association,omitempty"`
 	Application        *ApplicationInput        `json:"application,omitempty"`
 	Decision           *DecisionInput           `json:"decision,omitempty"`
+	PolicyChange       *PolicyChangeInput       `json:"policy_change,omitempty"`
 	GrantChange        *GrantChangeInput        `json:"grant_change,omitempty"`
 	DataAccess         *DataAccessInput         `json:"data_access,omitempty"`
 	RecordID           string                   `json:"record_id,omitempty"`
@@ -99,6 +101,7 @@ type State struct {
 	SubjectAssociations map[string]SubjectAssociation  `json:"subject_associations,omitempty"`
 	Applications        map[string]ApplicationRecord   `json:"applications,omitempty"`
 	Grants              map[string]StoredGrant         `json:"grants,omitempty"`
+	Policies            map[string]PolicyRecord        `json:"policies,omitempty"`
 	GrantChanges        map[string]GrantChangeRecord   `json:"grant_changes,omitempty"`
 	DataReleases        map[string]DataReleaseRecord   `json:"data_releases,omitempty"`
 }

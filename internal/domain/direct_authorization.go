@@ -86,7 +86,7 @@ func validRecordID(id string) bool {
 }
 
 func IsDirectMutation(op string) bool {
-	return op == AssociateSubject || op == RequestAuthorization || op == DecideAuthorization || op == ChangeGrant
+	return op == AssociateSubject || op == RequestAuthorization || op == DecideAuthorization || op == ChangeGrant || op == ChangePolicy
 }
 
 type DirectResult struct {
@@ -98,6 +98,8 @@ type DirectResult struct {
 	GrantState       string              `json:"Grant_State,omitempty"`
 	ChangeRef        string              `json:"Change_Ref,omitempty"`
 	ChangeState      string              `json:"Change_State,omitempty"`
+	PolicyRef        string              `json:"Policy_Ref,omitempty"`
+	PolicyState      string              `json:"Policy_State,omitempty"`
 	Grant            *GrantRecord        `json:"Grant_Record,omitempty"`
 	StatusSource     string              `json:"Status_Source,omitempty"`
 	AsOf             string              `json:"As_Of,omitempty"`
@@ -105,7 +107,7 @@ type DirectResult struct {
 	Reason           string              `json:"Reason,omitempty"`
 }
 
-func ApplyDirect(s *State, r Request, now time.Time, policy *DirectPolicy, resources *ResourcePolicy) (Result, error) {
+func ApplyDirect(s *State, r Request, now time.Time, policy *DirectPolicy, resources *ResourcePolicy, rules RuleChecks) (Result, error) {
 	if policy == nil {
 		return Result{}, ErrDirectUnavailable
 	}
@@ -149,9 +151,11 @@ func ApplyDirect(s *State, r Request, now time.Time, policy *DirectPolicy, resou
 	case RequestAuthorization:
 		out, err = requestAuthorization(s, r, id, now, policy)
 	case DecideAuthorization:
-		out, err = decideAuthorization(s, r, id, now, policy, resources)
+		out, err = decideAuthorization(s, r, id, now, policy, resources, rules.Authorize)
 	case ChangeGrant:
 		out, err = changeGrantState(s, r, id, now, policy, resources)
+	case ChangePolicy:
+		out, err = changePolicy(s, r, id, now, policy, resources, rules.Accepts)
 	}
 	if err != nil {
 		return Result{}, err

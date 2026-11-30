@@ -118,7 +118,7 @@ def run(args):
             elif name in {"apply", "forbidden", "revoke"}:
                 print(f"{name}: HTTP {response.status} {json.dumps(result, ensure_ascii=False)}")
             if response.status in (201, 202):
-                ref = next((result[key] for key in ("Change_Ref", "Grant_Ref", "Application_Ref", "Association_Ref") if key in result), None)
+                ref = next((result[key] for key in ("Policy_Ref", "Change_Ref", "Grant_Ref", "Application_Ref", "Association_Ref") if key in result), None)
                 if ref is not None and ref != response.headers["Location"]:
                     raise RuntimeError(f"{name}: receipt does not match Location")
             return result
@@ -128,6 +128,7 @@ def run(args):
         return call("bob", reference, name, op, {"record_id": record_id}, (200,))
 
     outage_input = args.directory / "http-outage-check.json"
+    policy_input = args.directory / "policy-outage-check.json"
     if args.action == "check-source-down":
         read = json.loads(outage_input.read_text())
         grant = lookup(read["Grant_Ref"], "outage-grant", "dip.grant.get")
@@ -136,6 +137,23 @@ def run(args):
         error = call("bob", "/data-access", "source-down", "dip.data.access", {"data_access": read}, (503,), read, delivery=True)
         if error["Error_Code"] != "status_unavailable" or error["detail"] != "The configured HTTP source is unavailable.":
             raise RuntimeError(f"unexpected upstream error: {error}")
+        return
+
+    if args.action == "check-opa-down":
+        check = json.loads(policy_input.read_text())
+        decision, read = check["decision"], check["read"]
+        error = call("alice", "/authorization-decisions", "opa-down", "dip.authorization.decide",
+                     {"decision": decision}, (503,), decision)
+        if error.get("Error_Code") != "status_unavailable" or "Grant_Ref" in error:
+            raise RuntimeError(f"invalid OPA outage response: {error}")
+        print("opa-down: HTTP 503", json.dumps(error))
+        grant = lookup(read["Grant_Ref"], "earlier-grant", "dip.grant.get")
+        if grant["Grant_State"] != "active" or grant["Grant_Record"]["Scope"] != {"Actions": ["read"], "Fields": ["label"]}:
+            raise RuntimeError("the earlier grant changed during the OPA outage")
+        visible = call("bob", "/data-access", "earlier-grant-while-opa-down", "dip.data.access",
+                       {"data_access": read}, (200,), read, delivery=True)
+        if visible != {"label": "Approved sample"}:
+            raise RuntimeError(f"unexpected projection during OPA outage: {visible}")
         return
 
     http_backed = (args.directory / "http-resources.json").is_file()
@@ -157,6 +175,8 @@ def run(args):
 
     resource = {"Control_Basis_Ref": CONTROL, "Source_System": SOURCE,
                 "Descriptor": {"Object_Type": "dataset", "Label": "Direct authorization demo", "Data_Actions": ["read"]}}
+    if args.policy_ref:
+        resource["Descriptor"]["Field_Descriptions"] = {"internal_note": "private-needle-824"}
     registration = {"Resource_Action": "register", **resource}
     registration_params = {"resource": resource}
     if http_backed:
@@ -173,6 +193,25 @@ def run(args):
                                   "Descriptor_Fields": ["Object_Type", "Label"]}}
     call("alice", "/resource-changes", "publish", "resource.publish", {"data_id": doi, "resource": publication},
          (200,), {"Resource_Action": "publish", "Data_DOI": doi, **publication})
+
+    if args.policy_ref:
+        public = {"Search_Range": "data.dev.example", "Data_Description": "Direct authorization demo",
+                  "Filters": {"Object_Type": "dataset"}}
+        private = {"Search_Range": "data.dev.example", "Data_Description": "private-needle-824"}
+        found = call("bob", "/resource-search", "search-public", "resource.search", {"search": public}, (200,), public)
+        hidden = call("bob", "/resource-search", "search-private", "resource.search", {"search": private}, (200,), private)
+        if ([c["Data_DOI"] for c in found["Candidates"]] != [doi] or
+            not found["Candidates"][0]["Match_Basis"] or hidden["Candidates"] != []):
+            raise RuntimeError("the search result did not respect the published descriptor")
+        print("search-public: HTTP 200", json.dumps(found))
+        print("search-private: HTTP 200", json.dumps(hidden))
+
+        update = {"Data_DOI": doi, "Management_Basis_Ref": CONTROL, "Rule_Ref": args.policy_ref,
+                  "Effective_At": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        applied = call("alice", "/policy-changes", "apply-rule", "dip.policy.change", {"policy_change": update}, (201,), update)
+        if applied["Policy_State"] != "applied" or not applied["Policy_Ref"]:
+            raise RuntimeError(f"rule did not apply: {applied}")
+        print("apply-rule: HTTP 201", json.dumps(applied))
 
     participant = clients["bob"]["doi"]
     application = {"Data_DOI": doi, "DU_DOI": participant, "Executor_DOI": participant,
@@ -202,6 +241,19 @@ def run(args):
     visible = call("bob", "/data-access", "read", "dip.data.access", {"data_access": read}, (200,), read, delivery=True)
     if visible != {"label": "Approved sample"}:
         raise RuntimeError(f"unexpected field projection: {visible}")
+
+    if args.policy_ref:
+        print("policy-approval: HTTP 201", json.dumps(approved))
+        direct = {"Decision": "approve", "Decision_Basis_Ref": CONTROL, "Grant_Spec": application}
+        allowed = call("alice", decision, "policy-direct-allowed", "dip.authorization.decide", {"decision": direct}, (201,), direct)
+        print("policy-direct-allowed: HTTP 201", json.dumps(allowed))
+        extra = {**direct, "Grant_Spec": {**application, "Scope": {"Actions": ["read"], "Fields": ["label", "internal_note"]}}}
+        denied = call("alice", decision, "policy-direct-denied", "dip.authorization.decide", {"decision": extra}, (403,), extra)
+        if denied["Error_Code"] != "scope_denied" or "Grant_Ref" in denied:
+            raise RuntimeError(f"out-of-scope rule decision: {denied}")
+        print("policy-direct-denied: HTTP 403", json.dumps(denied))
+        policy_input.write_text(json.dumps({"decision": direct, "read": read}) + "\n")
+        return
 
     revoke = {"Change_Action": "revoke", "Grant_Ref": grant["Grant_Ref"], "Decision_Basis_Ref": CONTROL,
               "Effective_At": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -247,12 +299,15 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("setup", "run", "check-source-down"))
+    parser.add_argument("action", choices=("setup", "run", "check-source-down", "check-opa-down"))
     parser.add_argument("--cli", type=Path, default=Path("runtime/direct/bin/dis-cli"))
     parser.add_argument("--directory", type=Path, default=Path("runtime/direct/dev"))
     parser.add_argument("--base", default="http://127.0.0.1:8080")
     parser.add_argument("--http-source", help="HTTP resource origin used when generating an HTTP-backed demo with setup")
+    parser.add_argument("--policy-ref", help="Trusted rule reference selected by the policy demo")
     args = parser.parse_args()
     if args.http_source and args.action != "setup":
         parser.error("--http-source is only used with setup")
+    if args.policy_ref and args.action != "run":
+        parser.error("--policy-ref is only used with run")
     (setup if args.action == "setup" else run)(args)
