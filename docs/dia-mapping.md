@@ -2,7 +2,8 @@
 
 The reconstruction follows [Data Interoperating Architecture (DIA): Decoupling Data and Applications to Give Back Your Data Ownership](https://ieeexplore.ieee.org/document/10197025) and [Dominate data by yourself: a decentralized scheme for data interoperation when data is decoupled from applications](https://link.springer.com/article/10.1007/s11280-025-01337-z).
 
-The architecture is shown in Figure 1 of the first paper and Figure 4 of the second. The [README schematic](../README.md#system-design) redraws these figures and highlights the reconstructed path.
+The architecture is shown in Figure 1 of the first paper and Figure 4 of the second.
+The [baseline schematic](architecture.md) redraws these figures and highlights the reconstructed path.
 
 ## Components
 
@@ -16,7 +17,7 @@ The architecture is shown in Figure 1 of the first paper and Figure 4 of the sec
 | Identifier System | Redis-backed CoreDNS | Resolve identity, data, and authorization records |
 | DIS-hub interface in the second paper | DIS API | Provide application-facing management and query endpoints |
 
-The first paper's implementation uses Orb/W3C DID for identity. The reconstruction uses the DNS identity model developed in the second paper. Registration metadata uses the first paper’s label, format, and description fields. These fields remain in the ledger and are excluded from DNS, following the second paper’s record projection. Metadata discovery belongs to the broader architecture; personal data storage and enforcement run in external data services.
+The first paper's implementation uses Orb/W3C DID for identity. The reconstruction uses the DNS identity model developed in the second paper. Registration metadata uses the first paper’s label, format, and description fields. These fields remain in the ledger and are excluded from DNS, following the second paper’s record projection. Metadata discovery appears as a separate service in the broader architecture. In the Fabric/DNS baseline, external data services store and serve the payloads and can enforce access using the projected records. The [current file-backed DIP deployment](../README.md#current-architecture) supports search over published metadata and enforces grants when delivering projected data.
 
 ## Original-text locations
 

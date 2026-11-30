@@ -1,36 +1,50 @@
-# DIS-reconstruct
+# DIS reference implementation
 
-This project reconstructs the DNS identifier registration, management, authorization, and resolution components described in [Data Interoperating Architecture (DIA): Decoupling Data and Applications to Give Back Your Data Ownership](https://ieeexplore.ieee.org/document/10197025) and [Dominate data by yourself: a decentralized scheme for data interoperation when data is decoupled from applications](https://link.springer.com/article/10.1007/s11280-025-01337-z), following the designs described in the papers.
+`dis-2027` is a reference implementation of the Data Interoperating System (DIS).
+The Data Interoperating Architecture (DIA) defines the roles for managing identifiers,
+authorizations, and data held at its sources. The Data Interoperating Protocol (DIP)
+defines how clients and services identify objects, exchange authorization decisions,
+and request controlled access. This repository implements a subset of DIP, with a
+file-backed deployment for development and testing. The running service lists its
+enabled DIP operations at `GET /capabilities`.
 
-## System design
+This work builds on [han-ry19/DIS-reconstruct](https://github.com/han-ry19/DIS-reconstruct)
+and the designs in the [DIA paper](https://ieeexplore.ieee.org/document/10197025)
+and [*Dominate data by yourself*](https://link.springer.com/article/10.1007/s11280-025-01337-z).
+See the [original architecture and Fabric/DNS reconstruction baseline](docs/architecture.md)
+for the two earlier diagrams and their attribution.
 
-### Source architecture and reconstruction scope
+## Current architecture
 
-The source architecture connects blockchain-based management to identifier resolution. The later paper extends this architecture with a data discovery service. End users manage their data and authorizations; applications use these services to locate and access data held in personal data stores.
+The file-backed deployment supports resource registration, resolution and discovery,
+grant management, and synchronous controlled reads. Original JSON stays in the configured
+local resource directory or at an external HTTP source. DIS fetches the content, verifies
+the applicable grant and any parent grant before release, and returns only the fields
+permitted for the request.
 
-![DIA conceptual architecture with the reconstructed components highlighted](docs/images/dia-scope.svg)
+```mermaid
+flowchart TB
+    Clients["Clients"]
+    subgraph DIS["DIS · file-backed deployment"]
+        Catalog["Catalog<br/>Register and publish<br/>Resolve and discover"]
+        Auth["Authorization<br/>Issue and delegate<br/>Query and change grants"]
+        Read["Controlled access<br/>Verify grants and<br/>project permitted fields"]
+    end
+    State[("File state<br/>Catalog, grants,<br/>rules, receipts")]
+    OPA["Optional OPA<br/>Versioned rules"]
+    Files[("Local JSON<br/>resource files")]
+    HTTP["External HTTP source<br/>Holds original data"]
 
-**Figure attribution:** This schematic is redrawn with reference to the original DIA architecture figure in Figure 1 of [Data Interoperating Architecture (DIA): Decoupling Data and Applications to Give Back Your Data Ownership](https://ieeexplore.ieee.org/document/10197025) and Figure 4 of [Dominate data by yourself: a decentralized scheme for data interoperation when data is decoupled from applications](https://link.springer.com/article/10.1007/s11280-025-01337-z). The layout is simplified, and colors identify the components covered by this reconstruction.
-
-DIS-reconstruct implements the identity, data, and authorization management components and their connection to identifier resolution, highlighted in green. Metadata discovery is an adjacent service in the source architecture. Personal data storage and access control run in external services.
-
-### Reconstructed implementation
-
-![DIS-reconstruct components and request, publication, and query paths](docs/images/implementation.svg)
-
-| Source component | Implementation in this repository |
-|---|---|
-| Identity Management | Fabric contracts register user and application identifiers with public keys and verify signed management requests. |
-| Data Management | Fabric contracts register data identifiers and update their owner, address, and submitted data signature. Registration profiles are stored as metadata. |
-| Authorization Management | Fabric contracts record application requests, owner decisions, and changes to authorization status, permissions, recipients, and expiration. |
-| Update Identifier | The synchronization service resumes from its persistent Redis checkpoint, or reconstructs current state from committed events when the cache is absent, then applies later events incrementally. |
-| Identifier System | CoreDNS with the disredis plugin returns public keys, data attributes, and authorization records that consumers use for resolution, authentication, and authorization checks. |
-
-Users and applications sign management requests and submit them through the DIS API. Fabric contracts check signatures, ownership, and operation conditions; Fabric validates endorsements and commits transactions. The synchronization service publishes the resulting records to Redis, and CoreDNS answers identifier queries. A successful ledger commit and a DNS-visible update are separate completion points.
-
-External data services retain the original payloads and perform requester authentication and access control using the relevant records. The reconstruction supplies the identity, data, and authorization records used by those services.
-
-Fabric peer, orderer, and chaincode processes can run on one or multiple machines. The API, synchronization service, Redis, and CoreDNS currently run on the controller. See the [experiment deployment guide](docs/experiment-deployment.md) for configurable organization counts and node placement.
+    Clients -->|Register / find| Catalog
+    Clients -->|Request / manage| Auth
+    Clients <-->|Signed read /<br/>permitted fields| Read
+    Catalog <--> State
+    Auth <--> State
+    Auth -->|Evaluate at<br/>O08 issuance| OPA
+    Read -->|Recheck grants<br/>before release| State
+    Read -->|Read JSON| Files
+    Read -->|Fetch by native ID| HTTP
+```
 
 ## File-backed development quickstart
 
@@ -229,13 +243,17 @@ python3 scripts/direct-auth.py check-delegation-restart
 Cross-service parent lookup, O10 acceptance and additional levels of delegation are outside
 this profile.
 
-## Install and build
+## Fabric/DNS deployment
 
-Use a Linux amd64 machine with Git, Go 1.23.4 or later, Python 3.9 or later with venv support, a C compiler, make, and curl. Multi-machine deployment also requires rsync and noninteractive SSH access from the controller to workers.
+These instructions run the reconstruction's Fabric ledger, Redis-backed event projection,
+and authoritative DNS. Use the file-backed quickstart for the DIP discovery, OPA,
+direct-grant, delegation, and controlled-read examples above.
+
+### Install and build
+
+From the repository root on Linux amd64, use Git, Go 1.23.4 or later, Python 3.9 or later with venv support, a C compiler, make, and curl. Multi-machine deployment also requires rsync and noninteractive SSH access from the controller to workers.
 
 ~~~bash
-git clone https://github.com/han-ry19/DIS-reconstruct.git
-cd DIS-reconstruct
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install PyYAML
@@ -245,7 +263,7 @@ go build -o bin/ ./cmd/...
 
 The bootstrap script installs Fabric 2.4.9, CoreDNS 1.12.0 release assets, and Redis 7.2.5 under runtime/tools. The Go build creates the application commands and CoreDNS with the project's Redis plugin. See the [running guide](docs/runbook.md) for offline installation and verification options.
 
-## Run on one machine
+### Run on one machine
 
 The repository-root [config.yaml](config.yaml) provides public example defaults for the runtime directory, network topology, Gateway concurrency, and service ports. Adjust these values for your deployment. After building, run:
 
@@ -276,7 +294,7 @@ The serving check compares authoritative DNS with the cached Redis projection. U
 
 Certificates, ledger data, publication state, and logs are retained under runtime/configured. Logs are in its fabric/ and services/ subdirectories. Re-running ./run.sh reuses this deployment.
 
-## Run across multiple machines
+### Run across multiple machines
 
 Peer nodes, Raft orderers, and their associated chaincode processes can run on different machines. The API, event publisher, Redis, and CoreDNS run on the controller. The controller transfers node binaries, certificates, and configuration over SSH and manages the remote processes.
 
@@ -331,8 +349,7 @@ The API, DNS, and Redis listeners currently bind to the controller's loopback in
 ## Documentation
 
 - [Data and authorization management](docs/management-updates.md)
-- [Architecture](docs/architecture.md)
-- [Mapping to Data Interoperating Architecture (DIA): Decoupling Data and Applications to Give Back Your Data Ownership and Dominate data by yourself: a decentralized scheme for data interoperation when data is decoupled from applications](docs/dia-mapping.md)
+- [Mapping the original papers to the reconstruction](docs/dia-mapping.md)
 - [Implementation decisions](docs/decisions.md)
 - [Running guide](docs/runbook.md)
 - [System verification](docs/verification.md)
@@ -341,4 +358,4 @@ The API, DNS, and Redis listeners currently bind to the controller's loopback in
 
 ### Identifier and authorization rules
 
-Clients generate UUIDv4 data identifiers before signing registration requests; use bin/dis-cli data-id to generate a canonical identifier in the .data zone. Descriptive names are stored in the data profile. An existing authorization record prevents a new application request for the same data/recipient pair, regardless of status or expiration. The current owner updates that record. Ownership transfer preserves existing authorizations and transfers their management to the new owner. See the [running guide](docs/runbook.md#data-identifiers-and-authorization-lifecycle) for details.
+In the legacy transaction interface, clients generate UUIDv4 data identifiers before signing registration requests. Use `bin/dis-cli data-id` to generate a canonical identifier in the `.data` zone. Descriptive names are stored in the data profile. An existing authorization record prevents a new application request for the same data/recipient pair, regardless of status or expiration. The current owner updates that record. Ownership transfer preserves existing authorizations and transfers their management to the new owner. See the [running guide](docs/runbook.md#data-identifiers-and-authorization-lifecycle) for details.

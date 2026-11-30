@@ -1,12 +1,23 @@
-# Architecture
+# Original architecture and Fabric/DNS reconstruction baseline
 
-DIS-reconstruct implements the identity, data, and authorization management path of the source architecture and connects it to DNS resolution. See the [source mapping](dia-mapping.md) for paper references.
+The original DIS-reconstruct baseline implements the identity, data, and authorization
+management path of the source architecture and connects it to DNS resolution.
+The later paper adds discovery as an adjacent service. For the current DIP
+implementation, including file-backed discovery and controlled data delivery, see
+the [current architecture](../README.md#current-architecture).
 
-![Source architecture and reconstruction scope](images/dia-scope.svg)
+![DIA conceptual architecture with the reconstructed components highlighted](images/dia-scope.svg)
+
+The schematic is redrawn from Figure 1 of
+[Data Interoperating Architecture (DIA): Decoupling Data and Applications to Give Back Your Data Ownership](https://ieeexplore.ieee.org/document/10197025)
+and Figure 4 of
+[*Dominate data by yourself: a decentralized scheme for data interoperation when data is decoupled from applications*](https://link.springer.com/article/10.1007/s11280-025-01337-z).
+Its simplified layout highlights the components covered by the original reconstruction.
+See the [source mapping](dia-mapping.md) for the links between the papers and baseline components.
 
 ## Components and workflow
 
-![Implementation](images/implementation.svg)
+![DIS-reconstruct baseline request, publication, and query paths](images/implementation.svg)
 
 Users and applications sign management requests and submit them to the DIS API. The API forwards requests through Fabric Gateway. Contracts verify signatures, current ownership, and operation parameters. Fabric collects endorsements, orders transactions through Raft, and validates and commits them.
 
@@ -29,7 +40,7 @@ Ordinary updates load affected business objects and the actor's request receipt.
 
 The publisher loads its persistent Redis projection and follows events from the saved checkpoint. When the cache is absent, it captures a channel height, replays valid DIS events through that block boundary, and then follows later events. Redis transactions update DNS records, cached business objects, and the event checkpoint together. Reconnection resumes at the saved block and transaction. The saved position excludes already applied events. State and position are committed together, so a failed Redis publication is retried from the previous position. Cold rebuilding streams history while retaining current business objects only.
 
-CoreDNS queries Redis by zone and relative name. Identity records expose public keys; data records expose ownership, address, and signature attributes; authorization records expose status, permissions, and expiration. External data services use these records when authenticating requesters and enforcing access.
+CoreDNS queries Redis by zone and relative name. Identity records expose public keys, data records expose ownership, address, and signature attributes, and authorization records expose status, permissions, and expiration. In this baseline, the external data service holds the original payload and can use these records to authenticate requesters and enforce access when it serves the payload.
 
 A successful API write confirms a valid Fabric commit. DNS publication completes when the corresponding authoritative records are available. Zone-file exports support inspection; the running DNS server reads Redis.
 
