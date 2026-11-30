@@ -313,14 +313,22 @@ def check_delegation_removal(call, lookup, check):
     parent, child = check["parent_read"], check["child_read"]
     parent_state = lookup(parent["Grant_Ref"], "parent-state", "dip.grant.get")
     child_state = lookup(child["Grant_Ref"], "child-state", "dip.grant.get", "carol")
-    assert parent_state["Grant_State"] == "active" and child_state["Grant_State"] == "revoked"
+    assert parent_state["Grant_State"] == "active" and child_state["Grant_State"] == "active"
+    assert child_state["Status_Source"] == child["Grant_Ref"] and child_state["As_Of"]
+    assert child_state["Effective_At"] == check["child_effective_at"] and "Effective_Scope" not in child_state
+    application = lookup(check["application_ref"], "parent-application-state", "dip.application.get")
+    assert application["Grant_Ref"] == parent_state["Grant_Ref"] and application["Grant_State"] == parent_state["Grant_State"]
     parent_result = call("bob", "/data-access", "parent-after-narrow", "dip.data.access",
                          {"data_access": parent}, (200,), parent, delivery=True)
     assert parent_result == {"label": "Approved sample", "category": "Reference"}
     denied = call("carol", "/data-access", "child-replay", "dip.data.access", {"data_access": child},
                   (403,), child, delivery=True, request_id=check["child_request_id"])
-    assert denied["Error_Code"] == "grant_revoked" and "label" not in denied
-    print("O09 after narrowing: parent active, child revoked")
+    assert denied["Error_Code"] == "scope_denied" and not ({"label", "category"} & denied.keys())
+    print("O09 after narrowing:", json.dumps({
+        "parent": parent_state["Grant_State"], "parent_via_application": application["Grant_State"],
+        "child": child_state["Grant_State"], "child_status_source": child_state["Status_Source"],
+        "child_as_of": child_state["As_Of"], "child_effective_at": child_state["Effective_At"],
+    }))
 
 
 def run_delegation(call, lookup, clients, doi, tag, check_path):
@@ -381,6 +389,11 @@ def run_delegation(call, lookup, clients, doi, tag, check_path):
     assert denied["Error_Code"] == "scope_denied" and "Grant_Ref" not in denied
     print("O11 category: HTTP 403 scope_denied")
     child_ref = child["Grant_Ref"]
+    before = lookup(child_ref, "child-before-narrow", "dip.grant.get", "carol")
+    assert before["Grant_State"] == "active" and before["Status_Source"] == child_ref and before["As_Of"]
+    assert before["Effective_Scope"]["Fields"] == ["label"]
+    print("O09 before narrowing:", json.dumps({key: before[key] for key in
+          ("Grant_State", "Status_Source", "As_Of", "Effective_At")}))
     repeated = {**delegation, "Parent_Grant_Ref": child_ref, "Decision_Basis_Ref": child_ref, "DU_DOI": b}
     denied = call("carol", "/delegations", "further-delegation", "dip.grant.delegate",
                   {"delegation": repeated}, (403,), repeated)
@@ -397,7 +410,8 @@ def run_delegation(call, lookup, clients, doi, tag, check_path):
                    {"grant_change": narrowed}, (201,), narrowed)
     assert changed["Change_State"] == "effective"
     print("O12 remove delegation only: HTTP 201", changed["Change_Ref"])
-    check = {"parent_read": parent_read, "child_read": child_read, "child_request_id": child_id}
+    check = {"parent_read": parent_read, "child_read": child_read, "child_request_id": child_id,
+             "application_ref": requested["Application_Ref"], "child_effective_at": before["Effective_At"]}
     check_delegation_removal(call, lookup, check)
     check_path.write_text(json.dumps(check) + "\n")
 

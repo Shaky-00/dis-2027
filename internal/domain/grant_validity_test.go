@@ -30,6 +30,11 @@ func TestDelegatedGrantUsesCurrentParent(t *testing.T) {
 	childID := strings.Repeat("b", 64)
 	child.Ref = "https://dis.lab.example/grants/" + childID
 	state.Grants = map[string]StoredGrant{id: parent, childID: child}
+	applicationID := strings.Repeat("c", 64)
+	state.Applications = map[string]ApplicationRecord{applicationID: {
+		Ref:   "https://dis.lab.example/authorization-requests/" + applicationID,
+		State: AuthorizationApproved, GrantID: childID, Input: ApplicationInput{DU: child.DU},
+	}}
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -43,28 +48,65 @@ func TestDelegatedGrantUsesCurrentParent(t *testing.T) {
 	if err := Sign(&request, key); err != nil {
 		t.Fatal(err)
 	}
-	current := effectiveGrant(state, child, now)
-	if current.State != "active" || !slices.Equal(current.Scope.Fields, []string{"label"}) {
-		t.Fatalf("partial upstream scope: %+v", current)
+	checkStatus := func(t *testing.T, asOf time.Time, want string, scopeFields []string) {
+		t.Helper()
+		query := Request{Domain: state.Domain, Actor: child.DU, RequestID: "status",
+			Timestamp: asOf.Unix(), Operation: ReadGrant, Parameters: Parameters{RecordID: childID}}
+		if err := Sign(&query, key); err != nil {
+			t.Fatal(err)
+		}
+		grant, err := LookupDirect(state, query, asOf, &DirectPolicy{})
+		if err != nil || grant.GrantState != want || grant.StatusSource != child.Ref ||
+			grant.AsOf != timestamp(asOf) || grant.EffectiveAt != child.EffectiveAt {
+			t.Fatalf("wrong grant status: %+v, %v", grant, err)
+		}
+		if (scopeFields == nil && grant.EffectiveScope != nil) ||
+			(scopeFields != nil && (grant.EffectiveScope == nil || !slices.Equal(grant.EffectiveScope.Fields, scopeFields))) {
+			t.Fatalf("wrong advisory scope: %+v", grant.EffectiveScope)
+		}
+		query.Operation, query.Parameters.RecordID = ReadApplication, applicationID
+		if err := Sign(&query, key); err != nil {
+			t.Fatal(err)
+		}
+		app, err := LookupDirect(state, query, asOf, &DirectPolicy{})
+		if err != nil || app.GrantState != grant.GrantState || app.GrantRef != child.Ref {
+			t.Fatalf("application and grant report different states: %+v, %v", app, err)
+		}
 	}
+	checkStatus(t, now, "active", []string{"label"})
 	if got, err := AuthorizeDataAccess(state, request, now); err != nil || !slices.Equal(got, []string{"label"}) {
 		t.Fatalf("partial upstream projection: %v, %v", got, err)
 	}
+	request.Parameters.DataAccess.Scope = &DataAccessScope{Fields: []string{"label"}}
+	if err := Sign(&request, key); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := AuthorizeDataAccess(state, request, now); err != nil || !slices.Equal(got, []string{"label"}) {
+		t.Fatalf("request inside the narrowed scope: %v, %v", got, err)
+	}
+	request.Parameters.DataAccess.Scope = nil
+	if err := Sign(&request, key); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, want string
-		change     func(StoredGrant) StoredGrant
-		accessErr  error
+		name      string
+		change    func(StoredGrant) StoredGrant
+		accessErr error
 	}{
-		{"parent revoked", "revoked", func(g StoredGrant) StoredGrant { g.Revoked = true; return g }, ErrGrantRevoked},
-		{"parent expired", "expired", func(g StoredGrant) StoredGrant { g.ValidUntil = timestamp(now); return g }, ErrScopeDenied},
-		{"parent unverifiable", "unknown", func(g StoredGrant) StoredGrant { g.IssuerDOI = "other.lab.example"; return g }, ErrDirectUnavailable},
-		{"legacy parent", "revoked", func(g StoredGrant) StoredGrant { g.DelegableScope = nil; return g }, ErrGrantRevoked},
+		{"parent revoked", func(g StoredGrant) StoredGrant { g.Revoked = true; return g }, ErrGrantRevoked},
+		{"parent expired", func(g StoredGrant) StoredGrant { g.ValidUntil = timestamp(now); return g }, ErrScopeDenied},
+		{"parent unverifiable", func(g StoredGrant) StoredGrant { g.IssuerDOI = "other.lab.example"; return g }, ErrDirectUnavailable},
+		{"legacy parent", func(g StoredGrant) StoredGrant { g.DelegableScope = nil; return g }, ErrScopeDenied},
+		{"disjoint bounded fields", func(g StoredGrant) StoredGrant {
+			scope := *g.DelegableScope
+			scope.Fields = []string{"internal_note"}
+			g.DelegableScope = &scope
+			return g
+		}, ErrScopeDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state.Grants[id] = tc.change(parent)
-			if got := effectiveGrant(state, child, now).State; got != tc.want {
-				t.Fatalf("state=%q want %q", got, tc.want)
-			}
+			checkStatus(t, now, "active", nil)
 			if fields, err := AuthorizeDataAccess(state, request, now); len(fields) != 0 || !errors.Is(err, tc.accessErr) {
 				t.Fatalf("invalid parent allowed release: %v, %v", fields, err)
 			}
@@ -76,11 +118,18 @@ func TestDelegatedGrantUsesCurrentParent(t *testing.T) {
 	}
 	parent.EffectiveAt = timestamp(changed)
 	state.Grants[id] = parent
-	if got := effectiveGrant(state, child, changed); got.State != "revoked" || got.EffectiveAt != parent.EffectiveAt {
-		t.Fatalf("subgrant still valid after delegation removal: %+v", got)
+	checkStatus(t, changed, "active", nil)
+	if fields, err := AuthorizeDataAccess(state, request, changed); len(fields) != 0 || !errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("replay with an empty delegated scope: %v, %v", fields, err)
 	}
-	if got := effectiveGrant(state, parent, changed); got.State != "active" || len(got.Scope.Fields) != 2 {
-		t.Fatalf("removing delegation affected direct use: %+v", got)
+	if got, err := effectiveGrantScope(state, parent, changed); err != nil || len(got.Fields) != 2 {
+		t.Fatalf("removing delegation affected direct use: %+v, %v", got, err)
+	}
+	child.Revoked = true
+	state.Grants[childID] = child
+	checkStatus(t, changed, "revoked", nil)
+	if fields, err := AuthorizeDataAccess(state, request, changed); len(fields) != 0 || !errors.Is(err, ErrGrantRevoked) {
+		t.Fatalf("explicitly revoked child allowed release: %v, %v", fields, err)
 	}
 }
 

@@ -56,7 +56,7 @@ func changeGrantState(s *State, r Request, id string, now time.Time, policy *Dir
 	if err := verifyDecisionAuthority(data, s.Identities[r.Actor], in.BasisRef, resources); err != nil {
 		return DirectResult{}, err
 	}
-	switch effectiveGrant(*s, grant, now).State {
+	switch grant.state(now) {
 	case "unknown":
 		return DirectResult{}, ErrDirectUnavailable
 	case "active":

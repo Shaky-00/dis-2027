@@ -5,60 +5,59 @@ import (
 	"time"
 )
 
-type grantValidity struct {
-	State       string
-	Scope       AuthorizationScope
-	EffectiveAt string
-}
-
-// effectiveGrant applies the same current parent/child assessment to status and release.
-func effectiveGrant(s State, grant StoredGrant, now time.Time) grantValidity {
-	local := grantValidity{State: grant.state(now), Scope: grant.Scope, EffectiveAt: grant.EffectiveAt}
-	if grant.ParentRef == "" || local.State == "revoked" {
-		return local
+// effectiveGrantScope checks whether the recorded scope is currently usable.
+// Losing upstream permissions leaves the child record's own status intact.
+func effectiveGrantScope(s State, grant StoredGrant, now time.Time) (AuthorizationScope, error) {
+	if grant.ParentRef == "" || grant.Revoked {
+		return grant.Scope, grant.useError(now)
 	}
 	_, parent, ok := findGrant(s, grant.ParentRef)
 	if !ok || parent.ParentRef != "" || parent.DataDOI != grant.DataDOI || parent.DU != grant.DeciderDOI ||
-		parent.IssuerDOI != grant.IssuerDOI || grant.DecisionBasis != parent.Ref || parent.TermsRef != "" {
-		return grantValidity{State: "unknown"}
+		parent.IssuerDOI != grant.IssuerDOI || grant.DecisionBasis != parent.Ref {
+		return AuthorizationScope{}, ErrDirectUnavailable
 	}
-	if parentTime, err := time.Parse(time.RFC3339Nano, parent.EffectiveAt); err == nil {
-		if childTime, err := time.Parse(time.RFC3339Nano, local.EffectiveAt); err == nil && parentTime.After(childTime) {
-			local.EffectiveAt = parent.EffectiveAt
-		}
+	if err := parent.useError(now); err != nil {
+		return AuthorizationScope{}, err
 	}
-	switch state := parent.state(now); state {
-	case "revoked", "unknown":
-		local.State = state
-		return local
-	case "expired":
-		if local.State == "active" {
-			local.State = state
-		}
-		return local
+	if parent.TermsRef != "" {
+		return AuthorizationScope{}, ErrDirectUnavailable
 	}
-	if local.State != "active" {
-		return local
+	if err := grant.useError(now); err != nil {
+		return AuthorizationScope{}, err
 	}
 	delegable := parent.DelegableScope
 	if delegable == nil || !slices.Contains(delegable.Executors, grant.Executor) || !slices.Contains(delegable.Recipients, grant.Recipient) {
-		local.State = "revoked"
-		return local
+		return AuthorizationScope{}, ErrScopeDenied
 	}
-	local.Scope.Actions = commonMembers(grant.Scope.Actions, delegable.Actions)
+	scope := grant.Scope
+	scope.Actions = commonMembers(grant.Scope.Actions, delegable.Actions)
+	if len(scope.Actions) == 0 {
+		return AuthorizationScope{}, ErrScopeDenied
+	}
 	if len(grant.Scope.Fields) != 0 && len(delegable.Fields) != 0 {
-		local.Scope.Fields = commonMembers(grant.Scope.Fields, delegable.Fields)
-		if len(local.Scope.Fields) == 0 {
-			local.State = "revoked"
+		scope.Fields = commonMembers(grant.Scope.Fields, delegable.Fields)
+		// An empty intersection must never reach projection as unrestricted fields.
+		if len(scope.Fields) == 0 {
+			return AuthorizationScope{}, ErrScopeDenied
 		}
 	} else if len(delegable.Fields) != 0 {
-		local.Scope.Fields = delegable.Fields
+		scope.Fields = delegable.Fields
 	}
-	local.Scope.Executors, local.Scope.Recipients = []string{grant.Executor}, []string{grant.Recipient}
-	if len(local.Scope.Actions) == 0 {
-		local.State = "revoked"
+	scope.Executors, scope.Recipients = []string{grant.Executor}, []string{grant.Recipient}
+	return scope, nil
+}
+
+func (g StoredGrant) useError(now time.Time) error {
+	switch g.state(now) {
+	case "active":
+		return nil
+	case "revoked":
+		return ErrGrantRevoked
+	case "expired":
+		return ErrScopeDenied
+	default:
+		return ErrDirectUnavailable
 	}
-	return local
 }
 
 func commonMembers(left, right []string) []string {

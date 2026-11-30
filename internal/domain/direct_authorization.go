@@ -215,7 +215,7 @@ func LookupDirect(s State, r Request, now time.Time, policy *DirectPolicy) (Dire
 				if !ok {
 					return DirectResult{}, ErrDirectUnavailable
 				}
-				out.GrantRef, out.GrantState = grant.Ref, effectiveGrant(s, grant, now).State
+				out.GrantRef, out.GrantState = grant.Ref, grant.state(now)
 			}
 			return out, nil
 		}
@@ -224,11 +224,12 @@ func LookupDirect(s State, r Request, now time.Time, policy *DirectPolicy) (Dire
 			if record.DeciderDOI != actor {
 				record.PolicyRef, record.RuleRef = "", ""
 			}
-			current := effectiveGrant(s, record, now)
-			out := DirectResult{GrantRef: record.Ref, GrantState: current.State, Grant: &record.GrantRecord, StatusSource: record.Ref,
-				AsOf: timestamp(now), EffectiveAt: current.EffectiveAt}
-			if record.ParentRef != "" && current.State == "active" {
-				out.EffectiveScope = &current.Scope
+			out := DirectResult{GrantRef: record.Ref, GrantState: record.state(now), Grant: &record.GrantRecord, StatusSource: record.Ref,
+				AsOf: timestamp(now), EffectiveAt: record.EffectiveAt}
+			if record.ParentRef != "" && out.GrantState == "active" {
+				if scope, err := effectiveGrantScope(s, record, now); err == nil {
+					out.EffectiveScope = &scope
+				}
 			}
 			return out, nil
 		}

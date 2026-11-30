@@ -66,24 +66,18 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 	if in.Recipient != actor || in.Recipient != grant.Recipient || grant.TermsRef != "" {
 		return nil, ErrDeliveryDenied
 	}
-	current := effectiveGrant(s, grant, now)
-	switch current.State {
-	case "revoked":
-		return nil, ErrGrantRevoked
-	case "expired":
-		return nil, ErrScopeDenied
-	case "active":
-	default:
-		return nil, ErrDirectUnavailable
+	current, err := effectiveGrantScope(s, grant, now)
+	if err != nil {
+		return nil, err
 	}
 	data := s.Data[in.DataDOI].Resource
 	if data == nil {
 		return nil, ErrDirectUnavailable
 	}
-	if in.Action != "read" || !slices.Contains(current.Scope.Actions, in.Action) ||
+	if in.Action != "read" || !slices.Contains(current.Actions, in.Action) ||
 		(grant.Context != nil && (in.Context == nil || grant.Context.Purpose != in.Context.Purpose ||
 			(grant.Context.TaskID != "" && grant.Context.TaskID != in.Context.TaskID))) ||
-		(len(current.Scope.Executors) != 0 && !slices.Contains(current.Scope.Executors, in.Executor)) {
+		(len(current.Executors) != 0 && !slices.Contains(current.Executors, in.Executor)) {
 		return nil, ErrScopeDenied
 	}
 	if declared := data.Descriptor["Data_Actions"]; declared != nil {
@@ -95,11 +89,11 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 			return nil, ErrScopeDenied
 		}
 	}
-	if len(current.Scope.Recipients) != 0 && !slices.Contains(current.Scope.Recipients, in.Recipient) {
+	if len(current.Recipients) != 0 && !slices.Contains(current.Recipients, in.Recipient) {
 		return nil, ErrDeliveryDenied
 	}
 	if in.Scope == nil {
-		return current.Scope.Fields, nil
+		return current.Fields, nil
 	}
 	scope := AuthorizationScope(*in.Scope)
 	if scope.Actions == nil {
@@ -121,9 +115,9 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 		return nil, err
 	}
 	if len(scope.Fields) == 0 {
-		return current.Scope.Fields, nil
+		return current.Fields, nil
 	}
-	if !retainsWithin(scope.Fields, current.Scope.Fields) {
+	if !retainsWithin(scope.Fields, current.Fields) {
 		return nil, ErrScopeDenied
 	}
 	return scope.Fields, nil

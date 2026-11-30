@@ -207,12 +207,14 @@ the whole object and cannot bypass a finite field boundary. Children cannot dele
 
 O12 narrows `Scope`, `Delegable_Scope`, or both. To remove only delegation, send
 `"Delegable_Scope":{"Actions":[]}` in a narrow request and omit `Scope`.
-O09 and O13 share the current parent/child assessment. An active child exposes its
-`Effective_Scope`. A fully withdrawn delegation makes the child `revoked` while the
-parent's own read can stay active. Partial narrowing keeps the intersecting fields
-available. Use a new request ID if the previous execution returned a different projection.
-Missing or unverifiable parent state prevents release. Older grants without a delegated
-scope give no power to delegate.
+O09 reports the state of the queried record even after a parent scope changes. When available,
+`Effective_Scope` is an advisory view of the current child/parent intersection. O13 checks
+the actual request and parent scope again before release. Removing delegation alone leaves
+the child record `active` and returns `403 scope_denied` on child reads. B can still read
+under the parent's own `Scope`. An actual parent or child revocation returns `403 grant_revoked`.
+Missing or unverifiable parent state returns `503 status_unavailable`. Partial narrowing
+keeps the intersecting fields available. Use a new request ID if the previous execution
+returned a different projection. Older grants without a delegated scope give no power to delegate.
 
 Use a fresh local directory and the existing file-backed quickstart with the OPA catalog:
 

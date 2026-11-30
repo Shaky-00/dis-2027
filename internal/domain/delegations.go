@@ -32,14 +32,8 @@ func delegateGrant(s *State, r Request, id string, now time.Time, policy *Direct
 	if parent.DU != r.Actor || parent.ParentRef != "" || in.ParentRef != in.BasisRef || in.DU == r.Actor {
 		return DirectResult{}, ErrScopeDenied
 	}
-	switch effectiveGrant(*s, parent, now).State {
-	case "revoked":
-		return DirectResult{}, ErrGrantRevoked
-	case "expired":
-		return DirectResult{}, ErrScopeDenied
-	case "active":
-	default:
-		return DirectResult{}, ErrDirectUnavailable
+	if err := parent.useError(now); err != nil {
+		return DirectResult{}, err
 	}
 	if in.TermsRef != "" || parent.TermsRef != "" || in.DelegableScope != nil {
 		return DirectResult{}, ErrUnsupportedConstraint

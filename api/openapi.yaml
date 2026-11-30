@@ -207,7 +207,7 @@ paths:
         - {$ref: '#/components/parameters/RecordID'}
       responses:
         '200':
-          description: Application and current grant status when approved.
+          description: Application and the linked grant record's own state when approved, consistent with a query by Grant_Ref.
           headers:
             DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
           content:
@@ -250,7 +250,7 @@ paths:
     get:
       operationId: O09Grant
       summary: Query the authoritative grant record as its holder, decider or object controller
-      description: For a child grant, Grant_State and Effective_Scope reflect the current parent.
+      description: Grant_State, Status_Source and As_Of describe the queried grant record. A child may additionally include an advisory Effective_Scope. O13 separately verifies the current parent and the release request.
       security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
       parameters:
         - {$ref: '#/components/parameters/DIPGetRequestID'}
@@ -792,7 +792,7 @@ components:
         As_Of: {type: string, format: date-time}
         Effective_At: {type: string, format: date-time}
         Effective_Scope:
-          description: Current intersection of an active child grant and its parent's delegable scope.
+          description: Advisory non-empty intersection of the child grant and the current parent delegable scope when available. O13 separately verifies each release.
           allOf: [{$ref: '#/components/schemas/AuthorizationScope'}]
         Reason: {type: string}
     DelegableScope:
