@@ -1,0 +1,21 @@
+# Unified deployment configuration. See config/README.md.
+version: 1
+runtime: runtime/configured
+
+network:
+  organizations: 4
+  peers_per_organization: 1
+  orderers: 4
+  endorsement_threshold: 3
+  gateway_concurrency: 500
+  port_base: 37000
+  domain: dis-local
+  hosts:
+    local:
+      address: 127.0.0.1
+
+services:
+  api_port: 38080
+  dns_port: 38530
+  redis_port: 38679
+  ns_address: 127.0.0.1

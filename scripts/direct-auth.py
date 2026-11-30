@@ -1,0 +1,258 @@
+"""Prepare local keys and exercise direct authorization through the DIS HTTP API."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+
+SOURCE = "registry.dev.example"
+ISSUER = "identity.dev.example"
+SERVICE = "dis.localhost"
+DOMAIN = "dis-local"
+CONTROL = "https://registry.dev.example/control/alice"
+HTTP_DEMO_DOI = "sample-http.data.dev.example"
+
+
+def cli(args, command, key, payload=None):
+    invocation = [str(args.cli), command]
+    if command == "keygen":
+        invocation.extend(["-out", str(key)])
+    else:
+        input_flag = "-claim" if command == "issue-subject-proof" else "-request"
+        invocation.extend(["-key", str(key), input_flag, "/dev/stdin"])
+    return subprocess.check_output(
+        invocation, input=json.dumps(payload) if payload is not None else None, text=True
+    ).strip()
+
+
+def setup(args):
+    args.directory.mkdir(parents=True, mode=0o700, exist_ok=False)
+    (args.directory / "resources").mkdir(mode=0o700)
+    clients = {}
+    for name in ("alice", "bob"):
+        public = cli(args, "keygen", args.directory / (name + ".key"))
+        suffix = sha256((DOMAIN + "\n" + public).encode()).hexdigest()[:32]
+        clients[name] = {"doi": f"subject-{suffix}.uid", "public_key": public}
+    issuer_key = cli(args, "keygen", args.directory / "issuer.key")
+    direct = {
+        "reference_base": args.base,
+        "signing_basis_ref": "https://registry.dev.example/mandates/dis",
+        "issuers": {ISSUER: {"public_key": issuer_key, "sources": {SOURCE: ["account"]}}},
+    }
+    resource = {
+        "data_zone": "data.dev.example",
+        "bindings": {CONTROL: {
+            "actor": clients["alice"]["doi"],
+            "public_key": clients["alice"]["public_key"],
+            "source_system": SOURCE,
+            "id_schemes": ["catalog-id"],
+        }},
+    }
+    if args.http_source:
+        resource["bindings"][CONTROL]["data_doi"] = HTTP_DEMO_DOI
+        source = {"base_url": args.http_source, "timeout_ms": 2000, "objects": {HTTP_DEMO_DOI: "00123"}}
+        (args.directory / "http-resources.json").write_text(json.dumps(source, indent=2) + "\n")
+    for name, value in (("clients", clients), ("direct-policy", direct), ("resource-policy", resource)):
+        (args.directory / (name + ".json")).write_text(json.dumps(value, indent=2) + "\n")
+    print(f"Generated development keys and policies in {args.directory}")
+
+
+def run(args):
+    clients = json.loads((args.directory / "clients.json").read_text())
+    tag = uuid4().hex[:10]
+
+    def sign(client, op, request_id, params, actor=None):
+        return json.loads(cli(args, "sign", args.directory / (client + ".key"), {
+            "domain": DOMAIN, "actor": actor or clients[client]["doi"], "operation": op,
+            "request_id": request_id, "timestamp": int(time.time()), "parameters": params,
+        }))
+
+    def call(client, target, name, op, params, expected, body=None, delivery=False):
+        request_id = f"{tag}-{name}"
+        signed = sign(client, op, request_id, params)
+        headers = {"DIS-" + field.title(): str(signed[field])
+                   for field in ("domain", "actor", "timestamp", "signature")}
+        if body is None:
+            headers["DIP-Request-ID"] = request_id
+            raw = None
+        else:
+            headers["Content-Type"] = "application/json"
+            raw = json.dumps({"Request_ID": request_id, **body}).encode()
+        target = args.base + target if target.startswith("/") else target
+        if not target.startswith(args.base + "/"):
+            raise ValueError("The demo only follows references on its configured origin")
+        try:
+            response = urlopen(Request(target, headers=headers, data=raw), timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            payload = response.read()
+            result = json.loads(payload)
+            matches = response.status in expected and response.headers["DIP-Request-ID"] == request_id
+            released = delivery and response.status == 200
+            if not matches or (not released and result.get("Request_ID") != request_id):
+                raise RuntimeError(f"{name}: HTTP {response.status}: {result}")
+            if released:
+                headers = {key: response.headers[key] for key in (
+                    "DIP-Request-ID", "DIP-Execution", "DIP-Execution-State", "DIP-Receipt", "DIP-Delivery-State"
+                )}
+                if (headers["DIP-Execution-State"], headers["DIP-Delivery-State"]) != ("succeeded", "released") or not (
+                    headers["DIP-Execution"] and headers["DIP-Receipt"]
+                ):
+                    raise RuntimeError(f"{name}: delivery headers missing: {headers}")
+                print(f"{name}: HTTP 200 {response.headers['Content-Type']} {payload.decode()} {json.dumps(headers)}")
+            elif delivery:
+                if (any(response.headers.get(key) for key in ("DIP-Receipt", "DIP-Delivery-State", "DIP-Execution")) or
+                    response.headers.get_content_type() != "application/problem+json"
+                ):
+                    raise RuntimeError(f"{name}: denied response carries delivery metadata")
+                print(f"{name}: HTTP {response.status} {response.headers['Content-Type']} {payload.decode().strip()}")
+            elif name in {"apply", "forbidden", "revoke"}:
+                print(f"{name}: HTTP {response.status} {json.dumps(result, ensure_ascii=False)}")
+            if response.status in (201, 202):
+                ref = next((result[key] for key in ("Change_Ref", "Grant_Ref", "Application_Ref", "Association_Ref") if key in result), None)
+                if ref is not None and ref != response.headers["Location"]:
+                    raise RuntimeError(f"{name}: receipt does not match Location")
+            return result
+
+    def lookup(reference, name, op):
+        record_id = urlsplit(reference).path.rsplit("/", 1)[-1]
+        return call("bob", reference, name, op, {"record_id": record_id}, (200,))
+
+    outage_input = args.directory / "http-outage-check.json"
+    if args.action == "check-source-down":
+        read = json.loads(outage_input.read_text())
+        grant = lookup(read["Grant_Ref"], "outage-grant", "dip.grant.get")
+        if grant["Grant_State"] != "active":
+            raise RuntimeError("the outage check needs an active grant")
+        error = call("bob", "/data-access", "source-down", "dip.data.access", {"data_access": read}, (503,), read, delivery=True)
+        if error["Error_Code"] != "status_unavailable" or error["detail"] != "The configured HTTP source is unavailable.":
+            raise RuntimeError(f"unexpected upstream error: {error}")
+        return
+
+    http_backed = (args.directory / "http-resources.json").is_file()
+    path = "/subject-associations"
+    for name, client in clients.items():
+        source = {"Source_System": SOURCE, "ID_Scheme": "account", "Native_ID": name}
+        claim = {
+            "Domain": DOMAIN, "Audience": SERVICE, "Source_Issuer_DOI": ISSUER,
+            "Subject_DOI": client["doi"], "Subject_Public_Key": client["public_key"],
+            "Valid_Until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds"),
+            **source,
+        }
+        proof = cli(args, "issue-subject-proof", args.directory / "issuer.key", claim)
+        association = {**source, "Identity_Proof": {"Proof_Format": "dis-ed25519-source-v1", "Proof_Value": proof}}
+        response = call(name, path, "associate-" + name, "dip.subject.associate",
+                        {"subject_association": association}, (200, 201), association)
+        if response["Subject_DOI"] != client["doi"]:
+            raise RuntimeError("unexpected associated subject")
+
+    resource = {"Control_Basis_Ref": CONTROL, "Source_System": SOURCE,
+                "Descriptor": {"Object_Type": "dataset", "Label": "Direct authorization demo", "Data_Actions": ["read"]}}
+    registration = {"Resource_Action": "register", **resource}
+    registration_params = {"resource": resource}
+    if http_backed:
+        registration["Data_DOI"] = HTTP_DEMO_DOI
+        registration_params["data_id"] = HTTP_DEMO_DOI
+    registered = call("alice", "/resource-changes", "register", "resource.register",
+                      registration_params, (201,), registration)
+    doi = registered["Data_DOI"]
+    if not http_backed:
+        with (args.directory / "resources" / f"{doi}.json").open("x") as object_file:
+            json.dump({"label": "Approved sample", "internal_notes": "fixture not authorized for release"}, object_file)
+    publication = {"Control_Basis_Ref": CONTROL, "Expected_Revision": registered["Revision"],
+                   "Visibility": {"Mode": "restricted", "Audience": [clients["bob"]["doi"]],
+                                  "Descriptor_Fields": ["Object_Type", "Label"]}}
+    call("alice", "/resource-changes", "publish", "resource.publish", {"data_id": doi, "resource": publication},
+         (200,), {"Resource_Action": "publish", "Data_DOI": doi, **publication})
+
+    participant = clients["bob"]["doi"]
+    application = {"Data_DOI": doi, "DU_DOI": participant, "Executor_DOI": participant,
+                   "Recipient_DOI": participant, "Scope": {"Actions": ["read"], "Fields": ["label"]},
+                   "Use_Context": {"Use_Purpose": "review", "Task_ID": tag},
+                   "Valid_Until": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")}
+    pending = call("bob", "/authorization-requests", "apply", "dip.application.request",
+                   {"application": application}, (202,), application)
+    app_ref = pending["Application_Ref"]
+    approval = {"Decision": "approve", "Decision_Basis_Ref": CONTROL,
+                "Application_Ref": app_ref, "Grant_Spec": application}
+    decision = "/authorization-decisions"
+    rejected = call("bob", decision, "forbidden", "dip.authorization.decide", {"decision": approval}, (403,), approval)
+    if rejected["Error_Code"] != "scope_denied":
+        raise RuntimeError("B did not receive the expected authorization error")
+    approved = call("alice", decision, "approve", "dip.authorization.decide", {"decision": approval}, (201,), approval)
+
+    app = lookup(app_ref, "application", "dip.application.get")
+    grant = lookup(app["Grant_Ref"], "grant", "dip.grant.get")
+    if (pending["Application_State"], app["Application_State"], grant["Grant_State"]) != ("pending", "approved", "active"):
+        raise RuntimeError("unexpected application or grant state")
+    if grant["Grant_Ref"] != approved["Grant_Ref"] or grant["Status_Source"] != grant["Grant_Ref"]:
+        raise RuntimeError("unexpected authoritative grant reference")
+
+    read = {"Data_DOI": doi, "Data_Action": "read", "Executor_DOI": participant,
+            "Recipient_DOI": participant, "Grant_Ref": grant["Grant_Ref"], "Use_Context": application["Use_Context"]}
+    visible = call("bob", "/data-access", "read", "dip.data.access", {"data_access": read}, (200,), read, delivery=True)
+    if visible != {"label": "Approved sample"}:
+        raise RuntimeError(f"unexpected field projection: {visible}")
+
+    revoke = {"Change_Action": "revoke", "Grant_Ref": grant["Grant_Ref"], "Decision_Basis_Ref": CONTROL,
+              "Effective_At": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    change = call("alice", "/grant-state-changes", "revoke", "dip.grant.change", {"grant_change": revoke}, (201,), revoke)
+    observed = lookup(change["Change_Ref"], "change", "dip.grant-change.get")
+    revoked = lookup(grant["Grant_Ref"], "revoked", "dip.grant.get")
+    if observed["Change_State"] != "effective" or revoked["Grant_State"] != "revoked" or (
+        observed["Effective_At"] != revoked["Effective_At"] or observed["Grant_Ref"] != grant["Grant_Ref"]
+    ):
+        raise RuntimeError("the change and grant did not agree on effective revocation")
+    print(f"queried-change: HTTP 200 {observed['Change_State']}, queried-grant: HTTP 200 {revoked['Grant_State']}")
+    # Replay the original read Request_ID and signed business fields. Each release must recheck the grant.
+    denied = call("bob", "/data-access", "read", "dip.data.access", {"data_access": read}, (403,), read, delivery=True)
+    if denied["Error_Code"] != "grant_revoked" or {"label", "internal_note", "internal_notes"} & denied.keys():
+        raise RuntimeError(f"revocation failed to block a new release: {denied}")
+
+    if http_backed:
+        direct = {"Decision": "approve", "Decision_Basis_Ref": CONTROL, "Grant_Spec": application}
+        outage_grant = call("alice", decision, "outage-approve", "dip.authorization.decide", {"decision": direct}, (201,), direct)
+        outage_input.write_text(json.dumps({**read, "Grant_Ref": outage_grant["Grant_Ref"]}) + "\n")
+
+    legacy_id = f"legacy-{tag}.uid"
+    legacy_signed = sign("bob", "identity.register", f"{tag}-legacy",
+                         {"identity_id": legacy_id, "kind": "user", "public_key": clients["bob"]["public_key"]},
+                         actor=legacy_id)
+    legacy_receipt = None
+    for prefix in ("/legacy", "/v1"):
+        target = args.base + prefix + "/transactions"
+        request = Request(target, data=json.dumps(legacy_signed).encode(), headers={"Content-Type": "application/json"})
+        with urlopen(request, timeout=5) as response:
+            result = json.load(response)
+            if response.status != 200 or response.geturl() != target or result["object_id"] != legacy_id:
+                raise RuntimeError(f"legacy transaction failed through {prefix}")
+            if legacy_receipt is not None and result != legacy_receipt:
+                raise RuntimeError("the legacy prefixes returned different transaction receipts")
+            legacy_receipt = result
+        target = args.base + prefix + "/identities/" + participant
+        with urlopen(target, timeout=5) as response:
+            if response.status != 200 or response.geturl() != target or json.load(response)["id"] != participant:
+                raise RuntimeError(f"legacy query failed through {prefix}")
+        print(f"{prefix} signed transaction and identity lookup: HTTP 200")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("setup", "run", "check-source-down"))
+    parser.add_argument("--cli", type=Path, default=Path("runtime/direct/bin/dis-cli"))
+    parser.add_argument("--directory", type=Path, default=Path("runtime/direct/dev"))
+    parser.add_argument("--base", default="http://127.0.0.1:8080")
+    parser.add_argument("--http-source", help="HTTP resource origin used when generating an HTTP-backed demo with setup")
+    args = parser.parse_args()
+    if args.http_source and args.action != "setup":
+        parser.error("--http-source is only used with setup")
+    (setup if args.action == "setup" else run)(args)

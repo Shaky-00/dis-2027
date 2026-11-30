@@ -1,0 +1,949 @@
+openapi: 3.0.3
+info:
+  title: DIS-reconstruct API
+  version: 0.4.0
+  description: >-
+    Signed DIS operations through Fabric or the development file backend.
+    The /legacy paths also accept the /v1 prefix as a direct compatibility alias.
+servers:
+  - url: http://localhost:38080
+    description: Managed Fabric deployment
+  - url: http://localhost:8080
+    description: Direct API process
+paths:
+  /capabilities:
+    get:
+      operationId: O01
+      summary: Query this deployment's implemented DIP capabilities
+      description: >-
+        Public operation. Filters are combined. A valid operation number with no match
+        returns 200 with empty Roles and Operations arrays and an empty Endpoints object.
+        The discovery role offers O01. The registry role offers all four O03 actions on deployments
+        with a configured control policy and an available registry backend. The directory role
+        lists both O04 routes when the backend offers both and an explicit source scheme is trusted.
+        The file backend advertises O02 with a configured source issuer and O07, O08,
+        O09 and O12 with the single-controller direct authorization profile. O13 also
+        requires a configured local content directory or HTTP resource mapping.
+        Auth_Methods lists credentials of matching operations.
+      security: []
+      parameters:
+        - name: DIP-Request-ID
+          in: header
+          required: true
+          description: Single non-empty request identifier. The response echoes it in the header and JSON body.
+          schema: {type: string, minLength: 1}
+          example: cap-01
+        - name: Role
+          in: query
+          description: Match a declared service role.
+          schema: {type: string}
+          example: discovery
+        - name: Operation_ID
+          in: query
+          description: Match a DIP operation. The range O01 through O20 is valid, including operations not implemented by this deployment.
+          schema: {type: string, pattern: '^O(0[1-9]|1[0-9]|20)$'}
+          example: O01
+        - name: Extension_ID
+          in: query
+          description: Match a declared extension. This deployment currently advertises no extensions.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Matching capabilities, or an empty result if none match.
+          headers:
+            DIP-Request-ID:
+              schema: {type: string}
+              description: Echo of the request ID, identical to Request_ID in the body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '400':
+          description: Missing or unreadable request ID, invalid operation number, or malformed capability filter.
+          headers:
+            DIP-Request-ID:
+              schema: {type: string}
+              description: Echo of the readable request ID, or a server-allocated diagnostic ID. Matches the JSON body.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CapabilitiesProblem'
+  /subject-associations:
+    post:
+      operationId: O02
+      summary: Associate an identity backed by a trusted source proof
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SubjectAssociationInput'}
+      responses:
+        '200': {$ref: '#/components/responses/SubjectAssociation'}
+        '201':
+          description: Association established.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubjectAssociation'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /subject-associations/{id}:
+    get:
+      operationId: GetSubjectAssociation
+      summary: Verify an association as its subject using the returned reference
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DIPGetRequestID'}
+        - {$ref: '#/components/parameters/RecordID'}
+      responses:
+        '200': {$ref: '#/components/responses/SubjectAssociation'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /authorization-requests:
+    post:
+      operationId: O07
+      summary: File a direct authorization application
+      description: The object must be visible to the authenticated applicant. The applicant, executor and recipient are the same subject.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuthorizationApplication'}
+      responses:
+        '202':
+          description: Pending application.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /authorization-decisions:
+    post:
+      operationId: O08
+      summary: Approve or reject an application, or issue a direct grant
+      description: The authenticated controller must match the object's registered control basis and the deployment policy.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuthorizationDecision'}
+      responses:
+        '200':
+          description: Application rejected.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationResponse'}
+        '201':
+          description: A new grant was issued. For an approval, the application has been approved in the same commit.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /authorization-requests/{id}:
+    get:
+      operationId: O09Application
+      summary: Query an application as its applicant or controller
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DIPGetRequestID'}
+        - {$ref: '#/components/parameters/RecordID'}
+      responses:
+        '200':
+          description: Application and current grant status when approved.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /grants/{id}:
+    get:
+      operationId: O09Grant
+      summary: Query the authoritative grant record as its holder or decider
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DIPGetRequestID'}
+        - {$ref: '#/components/parameters/RecordID'}
+      responses:
+        '200':
+          description: Current grant state, source, observation and effective time.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/GrantResponse'}
+                  - required: [Status_Source, As_Of, Effective_At]
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /grant-state-changes:
+    post:
+      operationId: O12
+      summary: Immediately narrow or revoke a direct grant
+      description: Only the authenticated controller with the object's registered control basis can make the change.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GrantChangeInput'}
+      responses:
+        '201':
+          description: Effective change. The actual time of effect and reference are stored with the changed grant.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantChangeResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /grant-state-changes/{id}:
+    get:
+      operationId: O09GrantChange
+      summary: Query a grant change as its controller or grant holder
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DIPGetRequestID'}
+        - {$ref: '#/components/parameters/RecordID'}
+      responses:
+        '200':
+          description: Stored grant change and its original effective time.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantChangeResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /data-access:
+    post:
+      operationId: O13
+      summary: Synchronously read authorized fields from a configured JSON resource
+      description: >-
+        The authenticated grant holder is the executor and recipient. The current grant is
+        checked at release. Successful responses carry resource bytes directly in the body;
+        the request ID, execution and release metadata are in HTTP headers.
+        A configured HTTP source failure returns status_unavailable without content.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DataAccessInput'}
+      responses:
+        '200':
+          description: Raw UTF-8 JSON object containing the authorized top-level fields.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            DIP-Execution: {$ref: '#/components/headers/RecordLocation'}
+            DIP-Execution-State:
+              schema: {type: string, enum: [succeeded]}
+            DIP-Receipt: {$ref: '#/components/headers/RecordLocation'}
+            DIP-Delivery-State:
+              schema: {type: string, enum: [released]}
+          content:
+            application/json:
+              schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /resource-changes:
+    post:
+      operationId: O03
+      summary: Register, edit, publish or withdraw a resource under a single-controller binding
+      description: >-
+        Register creates an unpublished record. Update changes the draft and its planned
+        visibility while leaving any existing published snapshot in effect. Publish selects
+        the current draft revision, a non-empty field allowlist, and a public or named-subject
+        audience. Withdraw clears directory access to the snapshot and retains the registration.
+        Request_ID is read from the JSON body. A replay can return a historical receipt.
+        scripts/direct-auth.py demonstrates the DIS-request-v1 signature payload and supported profile.
+      security:
+        - DISActor: []
+          DISDomain: []
+          DISTimestamp: []
+          DISSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResourceChange'}
+      responses:
+        '200':
+          description: Update, publication or withdrawal committed for directory reads, or the original historical receipt.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceVersion'}
+        '201':
+          description: Registered and unpublished, or the original successful registration receipt.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location:
+              description: Same-origin O04 path for the new record.
+              schema: {type: string, example: '/objects/item.data.lab.example'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceVersion'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /objects/{id}:
+    get:
+      operationId: O04
+      summary: Resolve an already-known data DOI and obtain a permitted descriptor
+      description: >-
+        O04 lookup by known DOI. The POST object-resolution path handles source identifiers.
+        The authenticated controller sees the current working descriptor and maintenance fields.
+        An authenticated named audience or an anonymous caller of a public record receives only
+        the published fields. A hidden record and a missing record both return not_available.
+      security:
+        - DISActor: []
+          DISDomain: []
+          DISTimestamp: []
+          DISSignature: []
+        - {}
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Data DOI. DNS case and a final root dot are normalized before signature verification.
+          schema: {type: string, maxLength: 129}
+        - name: DIP-Request-ID
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200':
+          description: Controller maintenance view or audience-filtered published descriptor.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceResolution'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /object-resolution:
+    post:
+      operationId: O04BySource
+      x-dip-operation: O04
+      summary: Resolve an exact source-system, scheme and native-identifier triple
+      description: >-
+        The signer must be eligible to query the confirmed mapping and view its target.
+        Only visible matches contribute to the response. A unique match has the same
+        disclosure shape as GET /objects/{id}. Zero visible matches return not_available.
+      security:
+        - DISActor: []
+          DISDomain: []
+          DISTimestamp: []
+          DISSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SourceResolutionRequest'}
+      responses:
+        '200':
+          description: One eligible object or a list of visible candidates.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ResourceResolution'
+                  - $ref: '#/components/schemas/SourceCandidates'
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
+  /healthz:
+    get:
+      responses:
+        '200':
+          description: API status and active backend
+  /legacy/transactions:
+    post:
+      summary: Submit a signed management operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Request'
+      responses:
+        '200':
+          description: Committed result or the original result for an exact retry
+        '400':
+          description: Invalid parameters or timestamp
+        '403':
+          description: Invalid signature or insufficient permission
+        '404':
+          description: Referenced record does not exist
+        '409':
+          description: Business conflict (code=conflict, retryable=false) or Fabric MVCC/phantom-read conflict (code=ledger_conflict, retryable=true).
+          headers:
+            Retry-After:
+              description: Delay in seconds before resubmitting a retryable ledger conflict; absent for business conflicts.
+              schema: {type: integer, example: 1}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /legacy/identities/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200': {description: Registered identity and public key}
+        '404': {description: Identity not found}
+  /legacy/data/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200': {description: Registered data attributes}
+        '404': {description: Data not found}
+  /legacy/authorizations:
+    get:
+      parameters:
+        - {name: data_id, in: query, required: true, schema: {type: string}}
+        - {name: recipient, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Authorization selected by data identifier and recipient; owner_id in the returned record retains the original issuer.}
+        '404': {description: Authorization not found}
+components:
+  parameters:
+    DIPGetRequestID:
+      name: DIP-Request-ID
+      in: header
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 256}
+    RecordID:
+      name: id
+      in: path
+      required: true
+      description: Final path segment of the returned record reference.
+      schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+  headers:
+    DIPRequestID:
+      description: Request ID echoed from the input, or a diagnostic ID if unreadable. Matches the response body.
+      schema: {type: string}
+    RecordLocation:
+      description: Absolute reference returned in the body.
+      schema: {type: string, format: uri}
+  responses:
+    SubjectAssociation:
+      description: Confirmed subject association.
+      headers:
+        DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SubjectAssociation'}
+    ResourceProblem:
+      description: Invalid input, unsupported constraint, denied scope, unavailable record or state, or a request/revision conflict.
+      headers:
+        DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ResourceProblem'}
+    ResourceAuthentication:
+      description: Missing, invalid or stale request signature.
+      headers:
+        DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+        WWW-Authenticate:
+          schema: {type: string, example: 'DIS-Signature realm="DIS"'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ResourceProblem'}
+  securitySchemes:
+    DISActor: {type: apiKey, in: header, name: DIS-Actor, description: Ed25519 signer DOI. O02 may use a new DOI bound by its source proof.}
+    DISDomain: {type: apiKey, in: header, name: DIS-Domain, description: Configured management domain.}
+    DISTimestamp: {type: apiKey, in: header, name: DIS-Timestamp, description: Signed Unix time in seconds.}
+    DISSignature: {type: apiKey, in: header, name: DIS-Signature, description: Request signature encoded as standard Base64.}
+  schemas:
+    SubjectAssociationInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Source_System, ID_Scheme, Native_ID, Identity_Proof]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Source_System: {type: string, minLength: 1, maxLength: 256}
+        ID_Scheme: {type: string, minLength: 1, maxLength: 128}
+        Native_ID: {type: string, minLength: 1, maxLength: 1024}
+        Subject_DOI: {type: string, description: Existing subject whose key signs the request. Omit for allocation.}
+        Identity_Proof:
+          type: object
+          additionalProperties: false
+          required: [Proof_Format, Proof_Value]
+          properties:
+            Proof_Format: {type: string, enum: [dis-ed25519-source-v1]}
+            Proof_Value: {type: string, description: Base64url-encoded signed proof issued by the configured source issuer.}
+    SubjectAssociation:
+      type: object
+      required: [Request_ID, Subject_DOI, Association_Ref, Issuer_DOI, Association_Scope]
+      properties:
+        Request_ID: {type: string}
+        Subject_DOI: {type: string}
+        Association_Ref: {type: string, format: uri}
+        Issuer_DOI: {type: string, description: Service that issued the association record.}
+        Association_Scope:
+          type: object
+          required: [Source_System, ID_Scheme, Native_ID, Source_Issuer_DOI]
+          properties:
+            Source_System: {type: string}
+            ID_Scheme: {type: string}
+            Native_ID: {type: string}
+            Source_Issuer_DOI: {type: string}
+    AuthorizationScope:
+      type: object
+      additionalProperties: false
+      required: [Actions]
+      properties:
+        Actions: {type: array, items: {type: string, minLength: 1}}
+        Fields: {type: array, minItems: 1, items: {type: string, minLength: 1}}
+        Executors: {type: array, minItems: 1, items: {type: string}}
+        Recipients: {type: array, minItems: 1, items: {type: string}}
+    UseContext:
+      type: object
+      additionalProperties: false
+      required: [Use_Purpose]
+      properties:
+        Use_Purpose: {type: string, minLength: 1}
+        Task_ID: {type: string}
+    AuthorizationApplication:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Data_DOI, DU_DOI, Executor_DOI, Recipient_DOI, Scope, Use_Context]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Data_DOI: {type: string}
+        DU_DOI: {type: string}
+        Executor_DOI: {type: string}
+        Recipient_DOI: {type: string}
+        Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Use_Context: {$ref: '#/components/schemas/UseContext'}
+        Valid_Until: {type: string, format: date-time}
+    ApplicationResponse:
+      type: object
+      required: [Request_ID, Application_Ref, Application_State]
+      properties:
+        Request_ID: {type: string}
+        Application_Ref: {type: string, format: uri}
+        Application_State: {type: string, enum: [pending, approved, rejected]}
+        Grant_Ref: {type: string, format: uri}
+        Grant_State: {type: string, enum: [active, expired, revoked, unknown]}
+        Reason: {type: string}
+    GrantSpecification:
+      type: object
+      required: [Data_DOI, DU_DOI, Scope]
+      properties:
+        Data_DOI: {type: string}
+        DU_DOI: {type: string}
+        Executor_DOI: {type: string, description: Defaults to DU_DOI.}
+        Recipient_DOI: {type: string, description: Defaults to DU_DOI.}
+        Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Use_Context: {$ref: '#/components/schemas/UseContext'}
+        Valid_From: {type: string, format: date-time, description: Future activation is unsupported.}
+        Valid_Until: {type: string, format: date-time}
+    AuthorizationDecision:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Decision, Decision_Basis_Ref]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Decision: {type: string, enum: [approve, reject]}
+        Decision_Basis_Ref: {type: string, format: uri}
+        Application_Ref: {type: string, format: uri}
+        Grant_Spec: {$ref: '#/components/schemas/GrantSpecification'}
+        Reason: {type: string, maxLength: 1024}
+      oneOf:
+        - properties: {Decision: {enum: [approve]}}
+          required: [Grant_Spec]
+        - properties: {Decision: {enum: [reject]}}
+          required: [Application_Ref]
+          not: {required: [Grant_Spec]}
+    GrantResponse:
+      type: object
+      required: [Request_ID, Grant_Ref, Grant_State, Grant_Record]
+      properties:
+        Request_ID: {type: string}
+        Application_Ref: {type: string, format: uri}
+        Application_State: {type: string, enum: [approved]}
+        Grant_Ref: {type: string, format: uri}
+        Grant_State: {type: string, enum: [active, expired, revoked, unknown]}
+        Grant_Record:
+          allOf:
+            - {$ref: '#/components/schemas/GrantSpecification'}
+            - type: object
+              required: [Decider_DOI, Issuer_DOI, Decision_Basis_Ref, Signing_Basis_Ref]
+              properties:
+                Decider_DOI: {type: string}
+                Issuer_DOI: {type: string}
+                Decision_Basis_Ref: {type: string, format: uri}
+                Signing_Basis_Ref: {type: string, format: uri}
+        Status_Source: {type: string, format: uri}
+        As_Of: {type: string, format: date-time}
+        Effective_At: {type: string, format: date-time}
+        Reason: {type: string}
+    GrantChangeInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Grant_Ref, Change_Action, Decision_Basis_Ref, Effective_At]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Grant_Ref: {type: string, format: uri}
+        Change_Action: {type: string, enum: [narrow, revoke]}
+        Decision_Basis_Ref: {type: string, format: uri}
+        Effective_At: {type: string, format: date-time, description: Must be at or before the current service time.}
+        Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+      oneOf:
+        - properties: {Change_Action: {enum: [narrow]}}
+          required: [Scope]
+        - properties: {Change_Action: {enum: [revoke]}}
+          not: {required: [Scope]}
+    GrantChangeResponse:
+      type: object
+      required: [Request_ID, Change_Ref, Grant_Ref, Change_State, Effective_At]
+      properties:
+        Request_ID: {type: string}
+        Change_Ref: {type: string, format: uri}
+        Grant_Ref: {type: string, format: uri}
+        Change_State: {type: string, enum: [effective]}
+        Effective_At: {type: string, format: date-time}
+    DataAccessInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Data_DOI, Data_Action, Executor_DOI, Recipient_DOI, Grant_Ref]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Data_DOI: {type: string}
+        Data_Action: {type: string, enum: [read]}
+        Executor_DOI: {type: string}
+        Recipient_DOI: {type: string}
+        Grant_Ref: {type: string, format: uri}
+        Use_Context: {$ref: '#/components/schemas/UseContext'}
+        Scope:
+          type: object
+          additionalProperties: false
+          properties:
+            Actions: {type: array, minItems: 1, maxItems: 1, items: {type: string, enum: [read]}}
+            Fields: {type: array, minItems: 1, items: {type: string, minLength: 1}}
+            Executors: {type: array, minItems: 1, items: {type: string}}
+            Recipients: {type: array, minItems: 1, items: {type: string}}
+    ResourceChange:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Resource_Action, Control_Basis_Ref]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Resource_Action: {type: string, enum: [register, update, publish, withdraw]}
+        Control_Basis_Ref: {type: string, format: uri, description: Trusted HTTPS reference bound by deployment policy to the signer and source.}
+        Data_DOI: {type: string, description: Required for update publish and withdraw and for register with a preassigned DOI. Omit for service allocation.}
+        Source_System: {type: string, description: Required for register. Must match the source in the control binding.}
+        Descriptor:
+          description: Required for register and validated according to DIP D.2.
+          allOf: [{$ref: '#/components/schemas/ResourceDescriptor'}]
+        Expected_Revision: {type: string, description: Selects the current draft for publish. Optional current revision precondition for update and withdraw.}
+        Visibility:
+          description: Required for publish. Contains a non-empty Descriptor_Fields selection and the chosen audience.
+          allOf: [{$ref: '#/components/schemas/ResourceVisibility'}]
+        Changes:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          description: Required for update. Supplied descriptor fields replace existing top-level fields. Visibility is intended scope before publication.
+          properties:
+            Descriptor: {type: object, minProperties: 1}
+            Visibility: {$ref: '#/components/schemas/ResourceVisibility'}
+      oneOf:
+        - properties: {Resource_Action: {enum: [register]}}
+          required: [Source_System, Descriptor]
+        - properties: {Resource_Action: {enum: [update]}}
+          required: [Data_DOI, Changes]
+        - properties:
+            Resource_Action: {enum: [publish]}
+            Visibility:
+              allOf: [{$ref: '#/components/schemas/ResourceVisibility'}]
+              required: [Descriptor_Fields]
+          required: [Data_DOI, Visibility, Expected_Revision]
+        - properties: {Resource_Action: {enum: [withdraw]}}
+          required: [Data_DOI]
+    ResourceVisibility:
+      type: object
+      additionalProperties: false
+      required: [Mode]
+      properties:
+        Mode: {type: string, enum: [public, restricted]}
+        Audience: {$ref: '#/components/schemas/NamedResourceAudience'}
+        Descriptor_Fields:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: Exact top-level fields selected for release from the chosen draft revision.
+          items: {type: string, enum: [Object_Type, Label]}
+        Source_Mappings:
+          type: array
+          maxItems: 64
+          description: Optional separate grants for confirmed source triples. Default visibility is controller-only even when the object is public.
+          items: {$ref: '#/components/schemas/SourceMappingDisclosure'}
+      oneOf:
+        - properties: {Mode: {enum: [public]}}
+          not: {required: [Audience]}
+        - properties: {Mode: {enum: [restricted]}}
+          required: [Audience]
+    NamedResourceAudience:
+      type: array
+      minItems: 1
+      maxItems: 64
+      uniqueItems: true
+      description: Named subjects. The backend verifies individual registrations at publication.
+      items: {type: string, minLength: 3, maxLength: 129, pattern: '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\.?$'}
+    SourceKey:
+      type: object
+      required: [Source_System, ID_Scheme, Native_ID]
+      properties:
+        Source_System: {type: string, minLength: 1, maxLength: 256}
+        ID_Scheme: {type: string, minLength: 1, maxLength: 128}
+        Native_ID: {type: string, minLength: 1, maxLength: 1024, description: Exact identifier text. Leading zeros and case are significant.}
+    SourceResolutionRequest:
+      allOf:
+        - $ref: '#/components/schemas/SourceKey'
+        - type: object
+          additionalProperties: false
+          required: [Request_ID]
+          properties:
+            Request_ID: {type: string, minLength: 1, maxLength: 256}
+            Source_System: {type: string}
+            ID_Scheme: {type: string}
+            Native_ID: {type: string}
+            On_Behalf_Of_DOI: {type: string, description: Representation is outside the supported profile.}
+            Representation_Ref: {type: string, description: Representation is outside the supported profile.}
+    SourceMappingDisclosure:
+      allOf:
+        - $ref: '#/components/schemas/SourceKey'
+        - type: object
+          required: [Audience]
+          properties:
+            Audience: {$ref: '#/components/schemas/NamedResourceAudience'}
+    SourceCandidates:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Candidates]
+      properties:
+        Request_ID: {type: string}
+        Candidates:
+          type: array
+          minItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [Data_DOI, Source_System]
+            properties:
+              Data_DOI: {type: string}
+              Source_System: {type: string, description: The queried and confirmed source system.}
+    ResourceVersion:
+      type: object
+      required: [Request_ID, Data_DOI, Revision, Registration_State, Publication_State]
+      properties:
+        Request_ID: {type: string}
+        Data_DOI: {type: string, example: item.data.lab.example}
+        Revision: {type: string, example: r1}
+        Registration_State: {type: string, enum: [registered]}
+        Publication_State: {type: string, enum: [unpublished, published, withdrawn]}
+        Published_Revision: {type: string, description: Draft revision bound to the active publication at the time of the receipt. Absent without a publication.}
+    ResourceResolution:
+      oneOf:
+        - $ref: '#/components/schemas/ControllerResourceResolution'
+        - $ref: '#/components/schemas/PublishedResourceResolution'
+    ControllerResourceResolution:
+      allOf:
+        - $ref: '#/components/schemas/ResourceVersion'
+        - type: object
+          required: [Source_System, Descriptor]
+          properties:
+            Source_System: {type: string}
+            Descriptor: {$ref: '#/components/schemas/ResourceDescriptor'}
+    PublishedResourceResolution:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Data_DOI, Descriptor]
+      properties:
+        Request_ID: {type: string}
+        Data_DOI: {type: string}
+        Descriptor:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            Object_Type: {type: string}
+            Label: {type: string}
+    ResourceDescriptor:
+      type: object
+      required: [Object_Type]
+      properties:
+        Object_Type: {type: string, example: dataset}
+        Label: {type: string}
+        Controller_DOI: {type: string, description: If given, matches the verified signer.}
+        Source_Identifiers:
+          type: array
+          description: Source declarations. Only declarations signed by an actor pinned to an explicit source and scheme scope enter the lookup index.
+          items:
+            allOf:
+              - $ref: '#/components/schemas/SourceKey'
+              - type: object
+                required: [Confirmation_Ref]
+                properties:
+                  Confirmation_Ref: {type: string, format: uri}
+      description: Additional DIP D.2 descriptor fields are accepted subject to validation. Authorizations requires a verified rights profile and is unsupported here.
+    ResourceProblem:
+      type: object
+      required: [status, Error_Code, Operation_ID, Request_ID]
+      properties:
+        status: {type: integer, enum: [400, 401, 403, 404, 409, 503]}
+        Error_Code: {type: string, enum: [invalid_request, unsupported_constraint, authentication_required, scope_denied, not_available, request_conflict, revision_conflict, status_unavailable, grant_revoked, delivery_denied]}
+        Operation_ID: {type: string, enum: [O02, O03, O04, O07, O08, O09, O12, O13]}
+        Request_ID: {type: string}
+        detail: {type: string}
+    Capabilities:
+      type: object
+      required: [Request_ID, Service_DOI, Roles, Operations, Auth_Methods, Endpoints]
+      properties:
+        Request_ID: {type: string}
+        Service_DOI: {type: string, example: dis.lab.example}
+        Roles:
+          type: array
+          items: {type: string, enum: [discovery, registry, directory]}
+        Operations:
+          type: array
+          items: {type: string, enum: [O01, O03, O04]}
+        Auth_Methods:
+          type: array
+          description: Empty for O01 alone. Includes DIS-Signature when O03 or O04 is returned.
+          items: {type: string}
+        Endpoints:
+          type: object
+          description: Entries keyed by advertised operation number.
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              required: [Method, Endpoint_URI]
+              properties:
+                Method: {type: string, enum: [GET, POST]}
+                Endpoint_URI: {type: string, description: Absolute URL or URI template., example: 'https://dis.lab.example/capabilities'}
+    CapabilitiesProblem:
+      type: object
+      required: [status, Error_Code, Operation_ID, Request_ID]
+      properties:
+        status: {type: integer, enum: [400]}
+        Error_Code: {type: string, enum: [invalid_request]}
+        Operation_ID: {type: string, enum: [O01]}
+        Request_ID: {type: string}
+        detail: {type: string}
+    Problem:
+      type: object
+      required: [error, code, retryable]
+      properties:
+        error: {type: string}
+        code: {type: string, enum: [invalid_request, unauthorized, not_found, conflict, ledger_conflict, internal_error]}
+        retryable: {type: boolean}
+    Request:
+      type: object
+      additionalProperties: false
+      required: [domain, operation, actor, request_id, timestamp, parameters, signature]
+      properties:
+        domain: {type: string}
+        operation:
+          type: string
+          enum: [identity.register, data.register, data.update, authorization.request, authorization.decide, authorization.update]
+        actor: {type: string}
+        request_id: {type: string}
+        timestamp: {type: integer, format: int64, description: Unix seconds}
+        parameters:
+          type: object
+          additionalProperties: false
+          properties:
+            field:
+              type: string
+              description: 'data.update: URI, TXT, RP. authorization.update: status, permissions, recipient, expires_at.'
+            new_content:
+              type: string
+              description: 'Replacement field value; permissions is a JSON array string and expires_at is Unix seconds as a string.'
+            identity_id: {type: string}
+            public_key: {type: string, description: Base64 Ed25519 public key}
+            kind: {type: string, enum: [user, application]}
+            data_id: {type: string, description: "New registrations require a lowercase UUIDv4 followed by .data. Existing identifiers remain valid for lookup and management.", example: "550e8400-e29b-41d4-a716-446655440000.data"}
+            address: {type: string, description: Absolute address with at most 1024 UTF-8 bytes}
+            data_signature: {type: string}
+            profile:
+              type: object
+              additionalProperties: false
+              properties:
+                label: {type: string, description: At most 256 UTF-8 bytes}
+                format: {type: string, description: At most 128 UTF-8 bytes}
+                description: {type: string, description: At most 4096 UTF-8 bytes}
+            recipient: {type: string}
+            permissions:
+              type: array
+              items: {type: string, enum: [Create, Read, Update, Delete]}
+            expires_at: {type: integer, format: int64}
+            status: {type: string, enum: [approved, rejected]}
+        signature: {type: string, description: Base64 Ed25519 request signature}

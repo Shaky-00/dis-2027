@@ -1,0 +1,34 @@
+# Generated binaries, runtime state, and experiment results
+/bin/
+/runtime/
+/results/
+*.log
+
+# Local deployment configuration
+/config.local.*
+/config/*.yaml
+/config/*.yml
+/config/*.json
+/config/local/
+/deploy/topologies/*.local.yaml
+/deploy/topologies/*.local.yml
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Locally generated keys and credentials
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Python and operating-system artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+
+# Local agent instructions
+AGENT.md
+AGENTS.md
