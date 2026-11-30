@@ -146,6 +146,9 @@ immediately. Inline rules, scheduled activation, delegated policy management and
 this profile. A later assignment affects future O08 approvals and direct grants. The current
 assignment and an idempotent change receipt are persisted. The API checks that the assignment
 and verified decision input still match when committing a new grant.
+For policy-governed issuance, the grant stores the assignment's `Policy_Ref` and
+versioned `Rule_Ref`. The deciding controller can see both references through O09 after
+the assignment changes. Grants issued without this provenance omit both fields.
 
 Run OPA 1.x on a loopback port with the example modules. The policy server authorizer allows
 the demo decision and health endpoints. Keep each versioned decision document immutable.

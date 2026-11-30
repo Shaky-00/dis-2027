@@ -753,6 +753,8 @@ components:
                 Issuer_DOI: {type: string}
                 Decision_Basis_Ref: {type: string, format: uri}
                 Signing_Basis_Ref: {type: string, format: uri}
+                Policy_Ref: {type: string, format: uri, description: The policy assignment used at issuance. Disclosed to the deciding controller when recorded.}
+                Rule_Ref: {type: string, format: uri, description: The versioned rule used at issuance. Disclosed to the deciding controller when recorded.}
         Status_Source: {type: string, format: uri}
         As_Of: {type: string, format: date-time}
         Effective_At: {type: string, format: date-time}

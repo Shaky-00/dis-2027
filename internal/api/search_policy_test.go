@@ -124,7 +124,8 @@ func TestGrantRequiresCurrentOPAResult(t *testing.T) {
 			id, aliceBasis, doi, b.actor, fields)
 		return directPost(t, server, a, "/authorization-decisions", domain.DecideAuthorization, id, body, "decision")
 	}
-	checkDirect(t, approve("label", `["label"]`), 201, "label", "O08", "")
+	issued := approve("label", `["label"]`)
+	checkDirect(t, issued, 201, "label", "O08", "")
 	checkDirect(t, approve("extra", `["label","internal_note"]`), 403, "extra", "O08", "scope_denied")
 	block.Store(true)
 	result := make(chan resourceHTTP, 1)
@@ -138,6 +139,20 @@ func TestGrantRequiresCurrentOPAResult(t *testing.T) {
 	close(resume)
 	checkDirect(t, replaced, 201, "policy-2", "O06", "")
 	checkDirect(t, <-result, 503, "race", "O08", "status_unavailable")
+	grantRef := issued.body["Grant_Ref"].(string)
+	historical := directLookup(t, server, a, grantRef, domain.ReadGrant, "historical-policy")
+	checkDirect(t, historical, 200, "historical-policy", "O09", "")
+	record := historical.body["Grant_Record"].(map[string]any)
+	if record["Policy_Ref"] != applied.body["Policy_Ref"] || record["Policy_Ref"] == replaced.body["Policy_Ref"] ||
+		record["Rule_Ref"] != ref {
+		t.Fatalf("historical policy changed or was lost: %s", historical.raw)
+	}
+	holder := directLookup(t, server, b, grantRef, domain.ReadGrant, "holder-view")
+	checkDirect(t, holder, 200, "holder-view", "O09", "")
+	holderRecord := holder.body["Grant_Record"].(map[string]any)
+	if holderRecord["Policy_Ref"] != nil || holderRecord["Rule_Ref"] != nil {
+		t.Fatalf("policy references leaked to holder: %s", holder.raw)
+	}
 	snapshot, err := state.View()
 	if err != nil || len(snapshot.Grants) != 1 {
 		t.Fatalf("a denied or stale decision was persisted: grants=%d err=%v", len(snapshot.Grants), err)

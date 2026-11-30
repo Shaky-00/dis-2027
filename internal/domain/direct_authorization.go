@@ -218,6 +218,9 @@ func LookupDirect(s State, r Request, now time.Time, policy *DirectPolicy) (Dire
 		}
 	case ReadGrant:
 		if record, ok := s.Grants[id]; ok && record.visibleTo(actor) {
+			if record.DeciderDOI != actor {
+				record.PolicyRef, record.RuleRef = "", ""
+			}
 			return DirectResult{GrantRef: record.Ref, GrantState: record.state(now), Grant: &record.GrantRecord, StatusSource: record.Ref,
 				AsOf: timestamp(now), EffectiveAt: record.EffectiveAt}, nil
 		}

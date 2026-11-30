@@ -33,6 +33,8 @@ type GrantRecord struct {
 	IssuerDOI     string `json:"Issuer_DOI"`
 	DecisionBasis string `json:"Decision_Basis_Ref"`
 	SigningBasis  string `json:"Signing_Basis_Ref"`
+	PolicyRef     string `json:"Policy_Ref,omitempty"`
+	RuleRef       string `json:"Rule_Ref,omitempty"`
 }
 
 type StoredGrant struct {
@@ -130,6 +132,7 @@ func decideAuthorization(s *State, r Request, id string, now time.Time, policy *
 	if applicationID != "" && !withinApplication(spec, expiry, app.Input) {
 		return DirectResult{}, ErrScopeDenied
 	}
+	var verifiedPolicy PolicyRecord
 	if active, exists := s.Policies[dataID]; exists {
 		if authorize == nil {
 			return DirectResult{}, ErrPolicyUnavailable
@@ -142,10 +145,12 @@ func decideAuthorization(s *State, r Request, id string, now time.Time, policy *
 		if err := authorize(check); err != nil {
 			return DirectResult{}, err
 		}
+		verifiedPolicy = active
 	}
 	ref := policy.ref(GrantsPath, id)
 	record := GrantRecord{GrantSpec: spec, DeciderDOI: r.Actor, IssuerDOI: policy.ServiceDOI,
-		DecisionBasis: in.BasisRef, SigningBasis: policy.SigningBasisRef}
+		DecisionBasis: in.BasisRef, SigningBasis: policy.SigningBasisRef,
+		PolicyRef: verifiedPolicy.Ref, RuleRef: verifiedPolicy.RuleRef}
 	if s.Grants == nil {
 		s.Grants = make(map[string]StoredGrant)
 	}
