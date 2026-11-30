@@ -86,7 +86,7 @@ func validRecordID(id string) bool {
 }
 
 func IsDirectMutation(op string) bool {
-	return op == AssociateSubject || op == RequestAuthorization || op == DecideAuthorization || op == ChangeGrant || op == ChangePolicy
+	return op == AssociateSubject || op == RequestAuthorization || op == DecideAuthorization || op == DelegateGrant || op == ChangeGrant || op == ChangePolicy
 }
 
 type DirectResult struct {
@@ -104,6 +104,7 @@ type DirectResult struct {
 	StatusSource     string              `json:"Status_Source,omitempty"`
 	AsOf             string              `json:"As_Of,omitempty"`
 	EffectiveAt      string              `json:"Effective_At,omitempty"`
+	EffectiveScope   *AuthorizationScope `json:"Effective_Scope,omitempty"`
 	Reason           string              `json:"Reason,omitempty"`
 }
 
@@ -152,6 +153,8 @@ func ApplyDirect(s *State, r Request, now time.Time, policy *DirectPolicy, resou
 		out, err = requestAuthorization(s, r, id, now, policy)
 	case DecideAuthorization:
 		out, err = decideAuthorization(s, r, id, now, policy, resources, rules.Authorize)
+	case DelegateGrant:
+		out, err = delegateGrant(s, r, id, now, policy)
 	case ChangeGrant:
 		out, err = changeGrantState(s, r, id, now, policy, resources)
 	case ChangePolicy:
@@ -212,17 +215,22 @@ func LookupDirect(s State, r Request, now time.Time, policy *DirectPolicy) (Dire
 				if !ok {
 					return DirectResult{}, ErrDirectUnavailable
 				}
-				out.GrantRef, out.GrantState = grant.Ref, grant.state(now)
+				out.GrantRef, out.GrantState = grant.Ref, effectiveGrant(s, grant, now).State
 			}
 			return out, nil
 		}
 	case ReadGrant:
-		if record, ok := s.Grants[id]; ok && record.visibleTo(actor) {
+		if record, ok := s.Grants[id]; ok && record.visibleTo(s, actor) {
 			if record.DeciderDOI != actor {
 				record.PolicyRef, record.RuleRef = "", ""
 			}
-			return DirectResult{GrantRef: record.Ref, GrantState: record.state(now), Grant: &record.GrantRecord, StatusSource: record.Ref,
-				AsOf: timestamp(now), EffectiveAt: record.EffectiveAt}, nil
+			current := effectiveGrant(s, record, now)
+			out := DirectResult{GrantRef: record.Ref, GrantState: current.State, Grant: &record.GrantRecord, StatusSource: record.Ref,
+				AsOf: timestamp(now), EffectiveAt: current.EffectiveAt}
+			if record.ParentRef != "" && current.State == "active" {
+				out.EffectiveScope = &current.Scope
+			}
+			return out, nil
 		}
 	case ReadGrantChange:
 		if change, ok := s.GrantChanges[id]; ok && (change.Controller == actor || change.Holder == actor) {

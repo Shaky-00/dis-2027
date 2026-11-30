@@ -12,14 +12,15 @@ type GrantChangeInput struct {
 }
 
 type GrantChangeRecord struct {
-	Ref         string              `json:"Change_Ref"`
-	GrantRef    string              `json:"Grant_Ref"`
-	Action      string              `json:"Change_Action"`
-	EffectiveAt string              `json:"Effective_At"`
-	Controller  string              `json:"controller"`
-	Holder      string              `json:"holder"`
-	BasisRef    string              `json:"decision_basis_ref"`
-	Scope       *AuthorizationScope `json:"scope,omitempty"`
+	Ref            string              `json:"Change_Ref"`
+	GrantRef       string              `json:"Grant_Ref"`
+	Action         string              `json:"Change_Action"`
+	EffectiveAt    string              `json:"Effective_At"`
+	Controller     string              `json:"controller"`
+	Holder         string              `json:"holder"`
+	BasisRef       string              `json:"decision_basis_ref"`
+	Scope          *AuthorizationScope `json:"scope,omitempty"`
+	DelegableScope *AuthorizationScope `json:"delegable_scope,omitempty"`
 }
 
 func (c GrantChangeRecord) result() DirectResult {
@@ -38,14 +39,14 @@ func changeGrantState(s *State, r Request, id string, now time.Time, policy *Dir
 	if err != nil || (in.Action == "revoke" && (in.Scope != nil || in.DelegableScope != nil)) {
 		return DirectResult{}, ErrInvalid
 	}
-	if due.After(now) || in.DelegableScope != nil {
+	if due.After(now) {
 		return DirectResult{}, ErrUnsupportedConstraint
 	}
-	if in.Action == "narrow" && in.Scope == nil {
+	if in.Action == "narrow" && in.Scope == nil && in.DelegableScope == nil {
 		return DirectResult{}, ErrInvalid
 	}
 	grantID, grant, ok := findGrant(*s, in.GrantRef)
-	if !ok || !grant.visibleTo(r.Actor) {
+	if !ok || !grant.visibleTo(*s, r.Actor) {
 		return DirectResult{}, ErrNotFound
 	}
 	data := s.Data[grant.DataDOI]
@@ -55,7 +56,7 @@ func changeGrantState(s *State, r Request, id string, now time.Time, policy *Dir
 	if err := verifyDecisionAuthority(data, s.Identities[r.Actor], in.BasisRef, resources); err != nil {
 		return DirectResult{}, err
 	}
-	switch grant.state(now) {
+	switch effectiveGrant(*s, grant, now).State {
 	case "unknown":
 		return DirectResult{}, ErrDirectUnavailable
 	case "active":
@@ -63,20 +64,17 @@ func changeGrantState(s *State, r Request, id string, now time.Time, policy *Dir
 		return DirectResult{}, ErrRequestConflict
 	}
 	if in.Action == "narrow" {
-		if err := in.Scope.validate(grant.Executor, grant.Recipient); err != nil {
+		if err := narrowGrant(&grant, in); err != nil {
 			return DirectResult{}, err
 		}
-		if !narrowsScope(*in.Scope, grant.Scope) {
-			return DirectResult{}, ErrScopeDenied
-		}
-		grant.Scope = *in.Scope
 	} else {
 		grant.Revoked = true
 	}
 	grant.EffectiveAt = timestamp(now)
 	s.Grants[grantID] = grant
 	change := GrantChangeRecord{Ref: policy.ref(GrantChangesPath, id), GrantRef: grant.Ref, Action: in.Action,
-		EffectiveAt: grant.EffectiveAt, Controller: r.Actor, Holder: grant.DU, BasisRef: in.BasisRef, Scope: in.Scope}
+		EffectiveAt: grant.EffectiveAt, Controller: r.Actor, Holder: grant.DU, BasisRef: in.BasisRef,
+		Scope: in.Scope, DelegableScope: in.DelegableScope}
 	if s.GrantChanges == nil {
 		s.GrantChanges = make(map[string]GrantChangeRecord)
 	}
@@ -84,13 +82,32 @@ func changeGrantState(s *State, r Request, id string, now time.Time, policy *Dir
 	return change.result(), nil
 }
 
-func narrowsScope(retained, original AuthorizationScope) bool {
-	if !subset(retained.Actions, original.Actions) || !retainsWithin(retained.Fields, original.Fields) ||
-		!retainsWithin(retained.Executors, original.Executors) || !retainsWithin(retained.Recipients, original.Recipients) {
-		return false
+func narrowGrant(grant *StoredGrant, in *GrantChangeInput) error {
+	changed := false
+	if in.Scope != nil {
+		if err := in.Scope.validate(grant.Executor, grant.Recipient); err != nil {
+			return err
+		}
+		if !scopeWithin(*in.Scope, grant.Scope) {
+			return ErrScopeDenied
+		}
+		changed = !scopeWithin(grant.Scope, *in.Scope)
+		grant.Scope = *in.Scope
 	}
-	return !subset(original.Actions, retained.Actions) || !retainsWithin(original.Fields, retained.Fields) ||
-		!retainsWithin(original.Executors, retained.Executors) || !retainsWithin(original.Recipients, retained.Recipients)
+	if in.DelegableScope != nil {
+		if err := validateDelegableScope(*in.DelegableScope); err != nil {
+			return err
+		}
+		if grant.DelegableScope == nil || !scopeWithin(*in.DelegableScope, *grant.DelegableScope) {
+			return ErrScopeDenied
+		}
+		changed = changed || !scopeWithin(*grant.DelegableScope, *in.DelegableScope)
+		grant.DelegableScope = in.DelegableScope
+	}
+	if !changed {
+		return ErrScopeDenied
+	}
+	return nil
 }
 
 func retainsWithin(retained, original []string) bool {

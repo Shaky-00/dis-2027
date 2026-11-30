@@ -61,8 +61,13 @@ func requestAuthorization(s *State, r Request, id string, now time.Time, policy 
 	if in.DU != r.Actor || in.Executor != r.Actor || in.Recipient != r.Actor {
 		return DirectResult{}, ErrScopeDenied
 	}
-	if in.DelegableScope != nil || len(in.EvidenceRefs) != 0 {
+	if len(in.EvidenceRefs) != 0 {
 		return DirectResult{}, ErrUnsupportedConstraint
+	}
+	if in.DelegableScope != nil {
+		if err := validateDelegableScope(*in.DelegableScope); err != nil {
+			return DirectResult{}, err
+		}
 	}
 	if err := in.Scope.validate(in.Executor, in.Recipient); err != nil {
 		return DirectResult{}, err
@@ -80,6 +85,30 @@ func requestAuthorization(s *State, r Request, id string, now time.Time, policy 
 	ref := policy.ref(ApplicationsPath, id)
 	s.Applications[id] = ApplicationRecord{Ref: ref, Input: *in, Controller: d.OwnerID, State: AuthorizationPending}
 	return DirectResult{ApplicationRef: ref, ApplicationState: AuthorizationPending}, nil
+}
+
+// Active delegation requires named downstream executors and recipients.
+func validateDelegableScope(scope AuthorizationScope) error {
+	if scope.Actions == nil || slices.ContainsFunc(scope.Actions, func(action string) bool { return !scopeText(action) }) ||
+		slices.ContainsFunc(scope.Fields, func(field string) bool { return !scopeText(field) }) {
+		return ErrInvalid
+	}
+	if slices.ContainsFunc(scope.Executors, func(id string) bool { return !ValidResourceDOI(id) }) ||
+		slices.ContainsFunc(scope.Recipients, func(id string) bool { return !ValidResourceDOI(id) }) {
+		return ErrInvalid
+	}
+	if len(scope.Actions) != 0 && (len(scope.Executors) == 0 || len(scope.Recipients) == 0) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Empty actions remove every permission. For an active scope, omitting a
+// bounded list would expand it, including the list of fields.
+func scopeWithin(retained, original AuthorizationScope) bool {
+	return len(retained.Actions) == 0 || (subset(retained.Actions, original.Actions) &&
+		retainsWithin(retained.Fields, original.Fields) && retainsWithin(retained.Executors, original.Executors) &&
+		retainsWithin(retained.Recipients, original.Recipients))
 }
 
 func (c UseContext) valid() bool {

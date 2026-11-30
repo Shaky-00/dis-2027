@@ -60,6 +60,7 @@ type Parameters struct {
 	SubjectAssociation *SubjectAssociationInput `json:"subject_association,omitempty"`
 	Application        *ApplicationInput        `json:"application,omitempty"`
 	Decision           *DecisionInput           `json:"decision,omitempty"`
+	Delegation         *DelegationInput         `json:"delegation,omitempty"`
 	PolicyChange       *PolicyChangeInput       `json:"policy_change,omitempty"`
 	GrantChange        *GrantChangeInput        `json:"grant_change,omitempty"`
 	DataAccess         *DataAccessInput         `json:"data_access,omitempty"`

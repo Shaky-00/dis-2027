@@ -142,7 +142,7 @@ Related-object queries return `unsupported_constraint` until confirmed relations
 
 For O06, the controller supplies the same trusted basis used for O03 and O08. The configured
 file backend accepts deployed, immutable rule versions by HTTPS `Rule_Ref` and applies them
-immediately. Inline rules, scheduled activation, delegated policy management and O11 are outside
+immediately. Inline rules, scheduled activation and delegated policy management are outside
 this profile. A later assignment affects future O08 approvals and direct grants. The current
 assignment and an idempotent change receipt are persisted. The API checks that the assignment
 and verified decision input still match when committing a new grant.
@@ -183,6 +183,49 @@ Stop the demo OPA process and run `python3 scripts/direct-auth.py check-opa-down
 the API refuses to issue a new grant while the existing label grant still works. The adapter
 posts to the configured OPA Data API and checks both the boolean decision and its version.
 [OPA Data API reference](https://www.openpolicyagent.org/docs/rest-api)
+
+### One-level delegation with the file backend
+
+O07 and O08 carry separate `Scope` and `Delegable_Scope`. A names downstream executors
+and recipients in the latter. With an assigned OPA rule, issuing active delegation authority
+requires both `allow: true` and explicit `allow_delegation: true` in the versioned decision.
+The previous `label_v1` example only grants direct use. For the delegation demo, load
+`deploy/opa/delegation_v1.rego` alongside the two modules above and add this entry under `rules`:
+
+~~~json
+"https://policy.dev.example/dis/delegation/v1": {
+  "version": "v1",
+  "decision_path": "/v1/data/dis/delegation_v1"
+}
+~~~
+
+`POST /delegations` (O11) accepts a direct parent held by the signer. Both grants must be
+issued by the same authorization service. Use the parent reference as `Decision_Basis_Ref`.
+The child retains the parent's applicable use context and deadline. Each child executor and
+recipient is the named grantee and must be allowed by the parent. An omitted `Fields` means
+the whole object and cannot bypass a finite field boundary. Children cannot delegate further.
+
+O12 narrows `Scope`, `Delegable_Scope`, or both. To remove only delegation, send
+`"Delegable_Scope":{"Actions":[]}` in a narrow request and omit `Scope`.
+O09 and O13 share the current parent/child assessment. An active child exposes its
+`Effective_Scope`. A fully withdrawn delegation makes the child `revoked` while the
+parent's own read can stay active. Partial narrowing keeps the intersecting fields
+available. Use a new request ID if the previous execution returned a different projection.
+Missing or unverifiable parent state prevents release. Older grants without a delegated
+scope give no power to delegate.
+
+Use a fresh local directory and the existing file-backed quickstart with the OPA catalog:
+
+~~~bash
+python3 scripts/direct-auth.py setup --delegation
+# Start OPA with both versioned rule modules and start DIS with -opa-policy.
+python3 scripts/direct-auth.py run-delegation
+# Restart the DIS process with the same state file.
+python3 scripts/direct-auth.py check-delegation-restart
+~~~
+
+Cross-service parent lookup, O10 acceptance and additional levels of delegation are outside
+this profile.
 
 ## Install and build
 

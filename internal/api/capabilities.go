@@ -167,6 +167,7 @@ func (c CapabilitiesConfig) serve(w http.ResponseWriter, r *http.Request) {
 				capabilityEndpoint{http.MethodGet, domain.GrantsPath + "/{id}"},
 				capabilityEndpoint{http.MethodGet, domain.GrantChangesPath + "/{id}"})
 			addSigned("authorization", "O12", capabilityEndpoint{http.MethodPost, domain.GrantChangesPath})
+			addSigned("authorization", "O11", capabilityEndpoint{http.MethodPost, domain.DelegationsPath})
 			if c.policyChangesEnabled != nil && c.policyChangesEnabled() {
 				addSigned("authorization", "O06", capabilityEndpoint{http.MethodPost, "/policy-changes"})
 			}

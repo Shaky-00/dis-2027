@@ -35,6 +35,7 @@ func (s *Server) registerAuthorizationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /authorization-requests", s.requestAuthorization)
 	mux.HandleFunc("GET /authorization-requests/{id}", s.getAuthorizationRequest)
 	mux.HandleFunc("POST /authorization-decisions", s.decideAuthorization)
+	mux.HandleFunc("POST /delegations", s.delegateGrant)
 	mux.HandleFunc("GET /grants/{id}", s.getGrant)
 	mux.HandleFunc("POST /grant-state-changes", s.changeGrantState)
 	mux.HandleFunc("GET /grant-state-changes/{id}", s.getGrantStateChange)

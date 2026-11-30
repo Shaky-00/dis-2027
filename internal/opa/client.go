@@ -101,13 +101,17 @@ func (c *Client) Evaluate(ctx context.Context, check domain.GrantPolicyEvaluatio
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDecisionSize+1))
 	var result struct {
 		Result *struct {
-			Allow   *bool  `json:"allow"`
-			Version string `json:"version"`
+			Allow           *bool  `json:"allow"`
+			AllowDelegation *bool  `json:"allow_delegation"`
+			Version         string `json:"version"`
 		} `json:"result"`
 	}
 	if err != nil || len(raw) > maxDecisionSize || json.Unmarshal(raw, &result) != nil ||
 		result.Result == nil || result.Result.Allow == nil || result.Result.Version != entry.Version {
 		return false, domain.ErrPolicyUnavailable
+	}
+	if scope := check.Input.Grant.DelegableScope; scope != nil && len(scope.Actions) != 0 {
+		return *result.Result.Allow && result.Result.AllowDelegation != nil && *result.Result.AllowDelegation, nil
 	}
 	return *result.Result.Allow, nil
 }

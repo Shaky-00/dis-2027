@@ -35,6 +35,7 @@ type GrantRecord struct {
 	SigningBasis  string `json:"Signing_Basis_Ref"`
 	PolicyRef     string `json:"Policy_Ref,omitempty"`
 	RuleRef       string `json:"Rule_Ref,omitempty"`
+	ParentRef     string `json:"Parent_Grant_Ref,omitempty"`
 }
 
 type StoredGrant struct {
@@ -72,7 +73,10 @@ func findGrant(s State, ref string) (string, StoredGrant, bool) {
 	return id, grant, ok && validRecordID(id) && grant.Ref == ref
 }
 
-func (g StoredGrant) visibleTo(actor string) bool { return g.DU == actor || g.DeciderDOI == actor }
+func (g StoredGrant) visibleTo(s State, actor string) bool {
+	return g.DU == actor || g.DeciderDOI == actor ||
+		(g.ParentRef != "" && s.Data[g.DataDOI].OwnerID == actor)
+}
 
 func decideAuthorization(s *State, r Request, id string, now time.Time, policy *DirectPolicy, resources *ResourcePolicy, authorize func(GrantPolicyEvaluation) error) (DirectResult, error) {
 	in := r.Parameters.Decision
@@ -192,11 +196,16 @@ func validateGrant(spec GrantSpec, now time.Time) (GrantSpec, time.Time, error) 
 	if !ValidResourceDOI(spec.DataDOI) || !ValidResourceDOI(spec.DU) || (spec.Context != nil && !spec.Context.valid()) {
 		return GrantSpec{}, time.Time{}, ErrInvalid
 	}
-	if spec.DelegableScope != nil || spec.TermsRef != "" ||
+	if spec.TermsRef != "" ||
 		(spec.Executor != "" && spec.Executor != spec.DU) || (spec.Recipient != "" && spec.Recipient != spec.DU) {
 		return GrantSpec{}, time.Time{}, ErrUnsupportedConstraint
 	}
 	spec.Executor, spec.Recipient = spec.DU, spec.DU
+	if spec.DelegableScope != nil {
+		if err := validateDelegableScope(*spec.DelegableScope); err != nil {
+			return GrantSpec{}, time.Time{}, err
+		}
+	}
 	if err := spec.Scope.validate(spec.Executor, spec.Recipient); err != nil {
 		return GrantSpec{}, time.Time{}, err
 	}
@@ -223,6 +232,9 @@ func withinApplication(spec GrantSpec, expiry time.Time, app ApplicationInput) b
 		(app.Context.TaskID != "" && spec.Context.TaskID != app.Context.TaskID) ||
 		!subset(spec.Scope.Actions, app.Scope.Actions) ||
 		(len(app.Scope.Fields) != 0 && (len(spec.Scope.Fields) == 0 || !subset(spec.Scope.Fields, app.Scope.Fields))) {
+		return false
+	}
+	if spec.DelegableScope != nil && (app.DelegableScope == nil || !scopeWithin(*spec.DelegableScope, *app.DelegableScope)) {
 		return false
 	}
 	if app.ValidUntil != "" {

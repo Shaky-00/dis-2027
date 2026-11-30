@@ -217,10 +217,40 @@ paths:
         '401': {$ref: '#/components/responses/ResourceAuthentication'}
         '404': {$ref: '#/components/responses/ResourceProblem'}
         '503': {$ref: '#/components/responses/ResourceProblem'}
+  /delegations:
+    post:
+      operationId: O11
+      summary: Issue one child grant under a parent held by the caller
+      description: >-
+        Both grants must use the same authorization service. The parent must be a
+        direct grant with an active Delegable_Scope. Decision_Basis_Ref equals
+        Parent_Grant_Ref. The child cannot allow further delegation.
+      security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DelegationInput'}
+      responses:
+        '201':
+          description: Child grant issued.
+          headers:
+            DIP-Request-ID: {$ref: '#/components/headers/DIPRequestID'}
+            Location: {$ref: '#/components/headers/RecordLocation'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantResponse'}
+        '400': {$ref: '#/components/responses/ResourceProblem'}
+        '401': {$ref: '#/components/responses/ResourceAuthentication'}
+        '403': {$ref: '#/components/responses/ResourceProblem'}
+        '404': {$ref: '#/components/responses/ResourceProblem'}
+        '409': {$ref: '#/components/responses/ResourceProblem'}
+        '503': {$ref: '#/components/responses/ResourceProblem'}
   /grants/{id}:
     get:
       operationId: O09Grant
-      summary: Query the authoritative grant record as its holder or decider
+      summary: Query the authoritative grant record as its holder, decider or object controller
+      description: For a child grant, Grant_State and Effective_Scope reflect the current parent.
       security: [{DISActor: [], DISDomain: [], DISTimestamp: [], DISSignature: []}]
       parameters:
         - {$ref: '#/components/parameters/DIPGetRequestID'}
@@ -235,7 +265,7 @@ paths:
               schema:
                 allOf:
                   - {$ref: '#/components/schemas/GrantResponse'}
-                  - required: [Status_Source, As_Of, Effective_At]
+                  - required: [Status_Source, As_Of]
         '400': {$ref: '#/components/responses/ResourceProblem'}
         '401': {$ref: '#/components/responses/ResourceAuthentication'}
         '404': {$ref: '#/components/responses/ResourceProblem'}
@@ -693,6 +723,7 @@ components:
         Executor_DOI: {type: string}
         Recipient_DOI: {type: string}
         Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Delegable_Scope: {$ref: '#/components/schemas/DelegableScope'}
         Use_Context: {$ref: '#/components/schemas/UseContext'}
         Valid_Until: {type: string, format: date-time}
     ApplicationResponse:
@@ -714,6 +745,7 @@ components:
         Executor_DOI: {type: string, description: Defaults to DU_DOI.}
         Recipient_DOI: {type: string, description: Defaults to DU_DOI.}
         Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Delegable_Scope: {$ref: '#/components/schemas/DelegableScope'}
         Use_Context: {$ref: '#/components/schemas/UseContext'}
         Valid_From: {type: string, format: date-time, description: Future activation is unsupported.}
         Valid_Until: {type: string, format: date-time}
@@ -755,10 +787,36 @@ components:
                 Signing_Basis_Ref: {type: string, format: uri}
                 Policy_Ref: {type: string, format: uri, description: The policy assignment used at issuance. Disclosed to the deciding controller when recorded.}
                 Rule_Ref: {type: string, format: uri, description: The versioned rule used at issuance. Disclosed to the deciding controller when recorded.}
+                Parent_Grant_Ref: {type: string, format: uri}
         Status_Source: {type: string, format: uri}
         As_Of: {type: string, format: date-time}
         Effective_At: {type: string, format: date-time}
+        Effective_Scope:
+          description: Current intersection of an active child grant and its parent's delegable scope.
+          allOf: [{$ref: '#/components/schemas/AuthorizationScope'}]
         Reason: {type: string}
+    DelegableScope:
+      description: An active scope must name downstream executors and recipients. Empty Actions removes all delegation authority.
+      allOf:
+        - {$ref: '#/components/schemas/AuthorizationScope'}
+        - oneOf:
+            - properties: {Actions: {maxItems: 0}}
+            - properties: {Actions: {minItems: 1}}
+              required: [Executors, Recipients]
+    DelegationInput:
+      type: object
+      additionalProperties: false
+      required: [Request_ID, Parent_Grant_Ref, DU_DOI, Scope, Decision_Basis_Ref]
+      properties:
+        Request_ID: {type: string, minLength: 1, maxLength: 256}
+        Parent_Grant_Ref: {type: string, format: uri}
+        Decision_Basis_Ref: {type: string, format: uri, description: Must be the same local reference as Parent_Grant_Ref.}
+        DU_DOI: {type: string}
+        Executor_DOI: {type: string, description: Must equal DU_DOI if supplied.}
+        Recipient_DOI: {type: string, description: Must equal DU_DOI if supplied.}
+        Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Use_Context: {$ref: '#/components/schemas/UseContext'}
+        Valid_Until: {type: string, format: date-time, description: Required when the parent has an expiry.}
     GrantChangeInput:
       type: object
       additionalProperties: false
@@ -770,11 +828,17 @@ components:
         Decision_Basis_Ref: {type: string, format: uri}
         Effective_At: {type: string, format: date-time, description: Must be at or before the current service time.}
         Scope: {$ref: '#/components/schemas/AuthorizationScope'}
+        Delegable_Scope: {$ref: '#/components/schemas/DelegableScope'}
       oneOf:
         - properties: {Change_Action: {enum: [narrow]}}
-          required: [Scope]
+          anyOf:
+            - required: [Scope]
+            - required: [Delegable_Scope]
         - properties: {Change_Action: {enum: [revoke]}}
-          not: {required: [Scope]}
+          not:
+            anyOf:
+              - required: [Scope]
+              - required: [Delegable_Scope]
     GrantChangeResponse:
       type: object
       required: [Request_ID, Change_Ref, Grant_Ref, Change_State, Effective_At]
@@ -975,7 +1039,7 @@ components:
       properties:
         status: {type: integer, enum: [400, 401, 403, 404, 409, 503]}
         Error_Code: {type: string, enum: [invalid_request, unsupported_constraint, authentication_required, scope_denied, not_available, request_conflict, revision_conflict, status_unavailable, grant_revoked, delivery_denied]}
-        Operation_ID: {type: string, enum: [O02, O03, O04, O05, O06, O07, O08, O09, O12, O13]}
+        Operation_ID: {type: string, enum: [O02, O03, O04, O05, O06, O07, O08, O09, O11, O12, O13]}
         Request_ID: {type: string}
         detail: {type: string}
     Capabilities:

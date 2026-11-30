@@ -81,7 +81,8 @@ func Apply(s *State, r Request, now int64) (Result, error) {
 func ApplyWithResourcePolicy(s *State, r Request, now int64, policy *ResourcePolicy) (Result, error) {
 	fail := func(e error) (Result, error) { return Result{}, e }
 	if r.Parameters.Source != nil || r.Parameters.Search != nil || r.Parameters.SubjectAssociation != nil || r.Parameters.Application != nil ||
-		r.Parameters.Decision != nil || r.Parameters.PolicyChange != nil || r.Parameters.GrantChange != nil || r.Parameters.DataAccess != nil || r.Parameters.RecordID != "" {
+		r.Parameters.Decision != nil || r.Parameters.Delegation != nil || r.Parameters.PolicyChange != nil ||
+		r.Parameters.GrantChange != nil || r.Parameters.DataAccess != nil || r.Parameters.RecordID != "" {
 		return fail(ErrInvalid)
 	}
 	resource := IsResourceMutation(r.Operation)

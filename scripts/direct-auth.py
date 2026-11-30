@@ -37,7 +37,7 @@ def setup(args):
     args.directory.mkdir(parents=True, mode=0o700, exist_ok=False)
     (args.directory / "resources").mkdir(mode=0o700)
     clients = {}
-    for name in ("alice", "bob"):
+    for name in (("alice", "bob", "carol") if args.delegation else ("alice", "bob")):
         public = cli(args, "keygen", args.directory / (name + ".key"))
         suffix = sha256((DOMAIN + "\n" + public).encode()).hexdigest()[:32]
         clients[name] = {"doi": f"subject-{suffix}.uid", "public_key": public}
@@ -75,8 +75,8 @@ def run(args):
             "request_id": request_id, "timestamp": int(time.time()), "parameters": params,
         }))
 
-    def call(client, target, name, op, params, expected, body=None, delivery=False):
-        request_id = f"{tag}-{name}"
+    def call(client, target, name, op, params, expected, body=None, delivery=False, request_id=None):
+        request_id = request_id or f"{tag}-{name}"
         signed = sign(client, op, request_id, params)
         headers = {"DIS-" + field.title(): str(signed[field])
                    for field in ("domain", "actor", "timestamp", "signature")}
@@ -123,12 +123,17 @@ def run(args):
                     raise RuntimeError(f"{name}: receipt does not match Location")
             return result
 
-    def lookup(reference, name, op):
+    def lookup(reference, name, op, client="bob"):
         record_id = urlsplit(reference).path.rsplit("/", 1)[-1]
-        return call("bob", reference, name, op, {"record_id": record_id}, (200,))
+        return call(client, reference, name, op, {"record_id": record_id}, (200,))
 
     outage_input = args.directory / "http-outage-check.json"
     policy_input = args.directory / "policy-outage-check.json"
+    delegation_input = args.directory / "delegation-check.json"
+    if args.action == "check-delegation-restart":
+        check = json.loads(delegation_input.read_text())
+        check_delegation_removal(call, lookup, check)
+        return
     if args.action == "check-source-down":
         read = json.loads(outage_input.read_text())
         grant = lookup(read["Grant_Ref"], "outage-grant", "dip.grant.get")
@@ -187,12 +192,19 @@ def run(args):
     doi = registered["Data_DOI"]
     if not http_backed:
         with (args.directory / "resources" / f"{doi}.json").open("x") as object_file:
-            json.dump({"label": "Approved sample", "internal_notes": "fixture not authorized for release"}, object_file)
+            content = {"label": "Approved sample", "internal_notes": "fixture not authorized for release"}
+            if args.action == "run-delegation":
+                content = {"label": "Approved sample", "category": "Reference"}
+            json.dump(content, object_file)
     publication = {"Control_Basis_Ref": CONTROL, "Expected_Revision": registered["Revision"],
                    "Visibility": {"Mode": "restricted", "Audience": [clients["bob"]["doi"]],
                                   "Descriptor_Fields": ["Object_Type", "Label"]}}
     call("alice", "/resource-changes", "publish", "resource.publish", {"data_id": doi, "resource": publication},
          (200,), {"Resource_Action": "publish", "Data_DOI": doi, **publication})
+
+    if args.action == "run-delegation":
+        run_delegation(call, lookup, clients, doi, tag, delegation_input)
+        return
 
     if args.policy_ref:
         public = {"Search_Range": "data.dev.example", "Data_Description": "Direct authorization demo",
@@ -297,17 +309,114 @@ def run(args):
         print(f"{prefix} signed transaction and identity lookup: HTTP 200")
 
 
+def check_delegation_removal(call, lookup, check):
+    parent, child = check["parent_read"], check["child_read"]
+    parent_state = lookup(parent["Grant_Ref"], "parent-state", "dip.grant.get")
+    child_state = lookup(child["Grant_Ref"], "child-state", "dip.grant.get", "carol")
+    assert parent_state["Grant_State"] == "active" and child_state["Grant_State"] == "revoked"
+    parent_result = call("bob", "/data-access", "parent-after-narrow", "dip.data.access",
+                         {"data_access": parent}, (200,), parent, delivery=True)
+    assert parent_result == {"label": "Approved sample", "category": "Reference"}
+    denied = call("carol", "/data-access", "child-replay", "dip.data.access", {"data_access": child},
+                  (403,), child, delivery=True, request_id=check["child_request_id"])
+    assert denied["Error_Code"] == "grant_revoked" and "label" not in denied
+    print("O09 after narrowing: parent active, child revoked")
+
+
+def run_delegation(call, lookup, clients, doi, tag, check_path):
+    b, c = clients["bob"]["doi"], clients["carol"]["doi"]
+    label_ref = "https://policy.dev.example/dis/labels/v1"
+    delegation_ref = "https://policy.dev.example/dis/delegation/v1"
+    now = datetime.now(timezone.utc)
+    until = (now + timedelta(hours=1)).isoformat(timespec="seconds")
+    effective = now.isoformat(timespec="seconds")
+    context = {"Use_Purpose": "review", "Task_ID": tag}
+    direct = {"Actions": ["read"], "Fields": ["label", "category"]}
+    onward = {"Actions": ["read"], "Fields": ["label"], "Executors": [c], "Recipients": [c]}
+    application = {"Data_DOI": doi, "DU_DOI": b, "Executor_DOI": b, "Recipient_DOI": b,
+                   "Scope": direct, "Delegable_Scope": onward, "Use_Context": context, "Valid_Until": until}
+    decision = {"Decision": "approve", "Decision_Basis_Ref": CONTROL, "Grant_Spec": application}
+
+    def apply_policy(name, rule_ref):
+        body = {"Data_DOI": doi, "Management_Basis_Ref": CONTROL, "Effective_At": effective, "Rule_Ref": rule_ref}
+        return call("alice", "/policy-changes", name, "dip.policy.change", {"policy_change": body}, (201,), body)
+
+    apply_policy("legacy-rule", label_ref)
+    with_delegation = {**decision, "Grant_Spec": {**application, "Scope": {"Actions": ["read"], "Fields": ["label"]}}}
+    failed = call("alice", "/authorization-decisions", "legacy-rule-rejects-delegation", "dip.authorization.decide",
+                  {"decision": with_delegation}, (403,), with_delegation)
+    assert failed["Error_Code"] == "scope_denied"
+    print("Original label-only OPA rule with a proposed Delegable_Scope: HTTP 403")
+
+    assignment = apply_policy("delegating-rule", delegation_ref)
+    requested = call("bob", "/authorization-requests", "apply-parent", "dip.application.request",
+                     {"application": application}, (202,), application)
+    approve = {**decision, "Application_Ref": requested["Application_Ref"]}
+    granted = call("alice", "/authorization-decisions", "approve-parent", "dip.authorization.decide",
+                   {"decision": approve}, (201,), approve)
+    parent = granted["Grant_Ref"]
+    apply_policy("replace-after-parent-issued", label_ref)
+    historical = lookup(parent, "parent-provenance", "dip.grant.get", "alice")["Grant_Record"]
+    assert historical["Policy_Ref"] == assignment["Policy_Ref"] and historical["Rule_Ref"] == delegation_ref
+    view = lookup(parent, "parent-holder-view", "dip.grant.get")["Grant_Record"]
+    assert "Rule_Ref" not in view and "Policy_Ref" not in view
+    print("O08 parent: HTTP 201; O09 controller still sees original Rule_Ref", historical["Rule_Ref"])
+
+    def data_request(holder, ref):
+        return {"Data_DOI": doi, "Data_Action": "read", "Executor_DOI": holder, "Recipient_DOI": holder,
+                "Grant_Ref": ref, "Use_Context": context}
+
+    parent_read = data_request(b, parent)
+    own = call("bob", "/data-access", "parent-read", "dip.data.access",
+               {"data_access": parent_read}, (200,), parent_read, delivery=True)
+    assert own == {"label": "Approved sample", "category": "Reference"}
+    delegation = {"Parent_Grant_Ref": parent, "Decision_Basis_Ref": parent, "DU_DOI": c,
+                  "Scope": {"Actions": ["read"], "Fields": ["label"]}, "Use_Context": context, "Valid_Until": until}
+    child = call("bob", "/delegations", "delegate-label", "dip.grant.delegate",
+                 {"delegation": delegation}, (201,), delegation)
+    assert child["Grant_Record"]["Parent_Grant_Ref"] == parent and child["Grant_Record"]["Decider_DOI"] == b
+    print("O11 label: HTTP 201", child["Grant_Ref"])
+    extra = {**delegation, "Scope": {"Actions": ["read"], "Fields": ["category"]}}
+    denied = call("bob", "/delegations", "delegate-category", "dip.grant.delegate", {"delegation": extra}, (403,), extra)
+    assert denied["Error_Code"] == "scope_denied" and "Grant_Ref" not in denied
+    print("O11 category: HTTP 403 scope_denied")
+    child_ref = child["Grant_Ref"]
+    repeated = {**delegation, "Parent_Grant_Ref": child_ref, "Decision_Basis_Ref": child_ref, "DU_DOI": b}
+    denied = call("carol", "/delegations", "further-delegation", "dip.grant.delegate",
+                  {"delegation": repeated}, (403,), repeated)
+    assert denied["Error_Code"] == "scope_denied"
+    child_read = data_request(c, child_ref)
+    child_id = tag + "-child-read"
+    visible = call("carol", "/data-access", "child-read", "dip.data.access",
+                   {"data_access": child_read}, (200,), child_read, delivery=True, request_id=child_id)
+    assert visible == {"label": "Approved sample"}
+
+    narrowed = {"Grant_Ref": parent, "Change_Action": "narrow", "Decision_Basis_Ref": CONTROL,
+                "Effective_At": effective, "Delegable_Scope": {"Actions": []}}
+    changed = call("alice", "/grant-state-changes", "remove-delegation", "dip.grant.change",
+                   {"grant_change": narrowed}, (201,), narrowed)
+    assert changed["Change_State"] == "effective"
+    print("O12 remove delegation only: HTTP 201", changed["Change_Ref"])
+    check = {"parent_read": parent_read, "child_read": child_read, "child_request_id": child_id}
+    check_delegation_removal(call, lookup, check)
+    check_path.write_text(json.dumps(check) + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("setup", "run", "check-source-down", "check-opa-down"))
+    parser.add_argument("action", choices=("setup", "run", "check-source-down", "check-opa-down",
+                                           "run-delegation", "check-delegation-restart"))
     parser.add_argument("--cli", type=Path, default=Path("runtime/direct/bin/dis-cli"))
     parser.add_argument("--directory", type=Path, default=Path("runtime/direct/dev"))
     parser.add_argument("--base", default="http://127.0.0.1:8080")
     parser.add_argument("--http-source", help="HTTP resource origin used when generating an HTTP-backed demo with setup")
     parser.add_argument("--policy-ref", help="Trusted rule reference selected by the policy demo")
+    parser.add_argument("--delegation", action="store_true", help="Generate three independent identities during setup")
     args = parser.parse_args()
     if args.http_source and args.action != "setup":
         parser.error("--http-source is only used with setup")
     if args.policy_ref and args.action != "run":
         parser.error("--policy-ref is only used with run")
+    if args.delegation and (args.action != "setup" or args.http_source):
+        parser.error("--delegation is for file-backed setup")
     (setup if args.action == "setup" else run)(args)

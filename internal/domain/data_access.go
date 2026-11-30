@@ -57,7 +57,7 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 		return nil, ErrUnsupportedConstraint
 	}
 	_, grant, ok := findGrant(s, in.GrantRef)
-	if !ok || !grant.visibleTo(actor) {
+	if !ok || !grant.visibleTo(s, actor) {
 		return nil, ErrNotFound
 	}
 	if actor != grant.DU || actor != in.Executor || grant.Executor != in.Executor || grant.DataDOI != in.DataDOI {
@@ -66,7 +66,8 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 	if in.Recipient != actor || in.Recipient != grant.Recipient || grant.TermsRef != "" {
 		return nil, ErrDeliveryDenied
 	}
-	switch grant.state(now) {
+	current := effectiveGrant(s, grant, now)
+	switch current.State {
 	case "revoked":
 		return nil, ErrGrantRevoked
 	case "expired":
@@ -79,10 +80,10 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 	if data == nil {
 		return nil, ErrDirectUnavailable
 	}
-	if in.Action != "read" || !slices.Contains(grant.Scope.Actions, in.Action) ||
+	if in.Action != "read" || !slices.Contains(current.Scope.Actions, in.Action) ||
 		(grant.Context != nil && (in.Context == nil || grant.Context.Purpose != in.Context.Purpose ||
 			(grant.Context.TaskID != "" && grant.Context.TaskID != in.Context.TaskID))) ||
-		(len(grant.Scope.Executors) != 0 && !slices.Contains(grant.Scope.Executors, in.Executor)) {
+		(len(current.Scope.Executors) != 0 && !slices.Contains(current.Scope.Executors, in.Executor)) {
 		return nil, ErrScopeDenied
 	}
 	if declared := data.Descriptor["Data_Actions"]; declared != nil {
@@ -94,11 +95,11 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 			return nil, ErrScopeDenied
 		}
 	}
-	if len(grant.Scope.Recipients) != 0 && !slices.Contains(grant.Scope.Recipients, in.Recipient) {
+	if len(current.Scope.Recipients) != 0 && !slices.Contains(current.Scope.Recipients, in.Recipient) {
 		return nil, ErrDeliveryDenied
 	}
 	if in.Scope == nil {
-		return grant.Scope.Fields, nil
+		return current.Scope.Fields, nil
 	}
 	scope := AuthorizationScope(*in.Scope)
 	if scope.Actions == nil {
@@ -120,9 +121,9 @@ func AuthorizeDataAccess(s State, r Request, now time.Time) ([]string, error) {
 		return nil, err
 	}
 	if len(scope.Fields) == 0 {
-		return grant.Scope.Fields, nil
+		return current.Scope.Fields, nil
 	}
-	if !retainsWithin(scope.Fields, grant.Scope.Fields) {
+	if !retainsWithin(scope.Fields, current.Scope.Fields) {
 		return nil, ErrScopeDenied
 	}
 	return scope.Fields, nil
